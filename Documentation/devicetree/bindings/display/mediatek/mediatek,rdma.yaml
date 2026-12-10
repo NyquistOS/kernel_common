@@ -43,6 +43,7 @@ properties:
           - const: mediatek,mt8173-disp-rdma
       - items:
           - enum:
+              - mediatek,mt6765-disp-rdma
               - mediatek,mt8186-disp-rdma
               - mediatek,mt8192-disp-rdma
               - mediatek,mt8365-disp-rdma
@@ -73,11 +74,12 @@ properties:
       rdma fifo size may be different even in same SOC, add this property to the
       corresponding rdma.
       The value below is the Max value which defined in hardware data sheet
+      mediatek,rdma-fifo-size of mt6765-rdma0 is 6K
       mediatek,rdma-fifo-size of mt8173-rdma0 is 8K
       mediatek,rdma-fifo-size of mt8183-rdma0 is 5K
       mediatek,rdma-fifo-size of mt8183-rdma1 is 2K
     $ref: /schemas/types.yaml#/definitions/uint32
-    enum: [8192, 5120, 2048]
+    enum: [8192, 6144, 5120, 2048]
 
   mediatek,gce-client-reg:
     description: The register of client driver can be configured by gce with
