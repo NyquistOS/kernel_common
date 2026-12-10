@@ -52,6 +52,20 @@
 		/* Filled in by the bootloader. */
 		reg = <0 0x40000000 0 0>;
 	};
+
+	/*
+	 * The volume wheel: a gray-coded rotary encoder on GPIO11 (inverted)
+	 * and GPIO10.
+	 */
+	rotary-encoder {
+		compatible = "rotary-encoder";
+		gpios = <&pio 11 GPIO_ACTIVE_LOW>, <&pio 10 GPIO_ACTIVE_HIGH>;
+		rotary-encoder,encoding = "gray";
+		linux,code-cw = <KEY_VOLUMEUP>;
+		linux,code-ccw = <KEY_VOLUMEDOWN>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wheel_pins>;
+	};
 };
 
 &disp_pwm {
@@ -310,6 +324,15 @@
 		rx-tx-pins {
 			pinmux = <PINMUX_GPIO95__FUNC_URXD0>,
 				 <PINMUX_GPIO96__FUNC_UTXD0>;
+		};
+	};
+
+	wheel_pins: wheel-0 {
+		encoder-pins {
+			pinmux = <PINMUX_GPIO10__FUNC_GPIO10>,
+				 <PINMUX_GPIO11__FUNC_GPIO11>;
+			bias-pull-up;
+			input-enable;
 		};
 	};
 };
