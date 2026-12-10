@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * ZAQE P30: what MediaTek's LK bootloader needs from the device tree
+ * overlay. LK applies this overlay both to its own built-in device tree
+ * and to the kernel device tree. Everything here is specific to LK and is
+ * dropped with it; the board itself is described in mt6765-zaqe-p30.dts.
+ *
+ * LK applies the same overlay to two different trees, so it uses only
+ * target-path fragments and no labels of the base tree. A fragment whose
+ * target path does not exist in a tree is skipped there.
+ *
+ * In LK's tree the nodes under / merge into existing nodes. In the kernel
+ * tree they are new nodes without a compatible, which no driver binds.
+ *
+ * Copyright (C) 2026 The NyquistOS Project
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
+
+/*
+ * Default state of every pin, which LK sets from
+ * /gpio@10005000/gpio_init_default. One entry per pin:
+ *   <pin mode direction output pull-enable pull-select schmitt-trigger>
+ * GPIO144-147 carry the PWRAP SPI bus to the MT6357: their entries must
+ * not change.
+ */
+#define P30_PIN(pinmux)			((pinmux) >> 8) ((pinmux) & 0xff)
+#define P30_IN(pinmux, pull, smt)	P30_PIN(pinmux) 0 0 pull smt
+#define P30_OUT_LOW(pinmux, pull, smt)	P30_PIN(pinmux) 1 0 pull smt
+#define P30_OUT_HIGH(pinmux, pull, smt)	P30_PIN(pinmux) 1 1 pull smt
+#define P30_NO_PULL			0 0
+#define P30_PULL_DOWN			1 0
+#define P30_PULL_UP			1 1
+#define P30_NO_SMT			0
+#define P30_SMT				1
+
+&{/} {
+	/* As in both trees; stated for the reg properties below. */
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	gpio@10005000 {
+		reg = <0 0x10005000 0 0x1000>;
+		gpio_init_default =
+			<P30_IN(PINMUX_GPIO0__FUNC_GPIO0, P30_PULL_UP, P30_SMT)>,	/* touch IRQ */
+			<P30_IN(PINMUX_GPIO1__FUNC_GPIO1, P30_PULL_UP, P30_SMT)>,	/* microSD card detect */
+			<P30_IN(PINMUX_GPIO2__FUNC_GPIO2, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO3__FUNC_GPIO3, P30_PULL_DOWN, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO4__FUNC_SSPM_URXD_AO, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO5__FUNC_SSPM_UTXD_AO, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO6__FUNC_GPIO6, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_OUT_HIGH(PINMUX_GPIO7__FUNC_GPIO7, P30_NO_PULL, P30_NO_SMT)>,	/* DAC supply enable */
+			<P30_IN(PINMUX_GPIO8__FUNC_JTRSTN_SEL1, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO9__FUNC_GPIO9, P30_PULL_UP, P30_NO_SMT)>,	/* Play/Pause key */
+			<P30_IN(PINMUX_GPIO10__FUNC_GPIO10, P30_PULL_UP, P30_NO_SMT)>,	/* volume wheel */
+			<P30_IN(PINMUX_GPIO11__FUNC_GPIO11, P30_PULL_UP, P30_NO_SMT)>,	/* volume wheel */
+			<P30_IN(PINMUX_GPIO12__FUNC_GPIO12, P30_PULL_UP, P30_NO_SMT)>,	/* AW35615 IRQ */
+			<P30_IN(PINMUX_GPIO13__FUNC_SCP_SPI0_MI, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO14__FUNC_SCP_SPI0_CS, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO15__FUNC_SCP_SPI0_MO, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO16__FUNC_SCP_SPI0_CK, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO17__FUNC_I2S0_DI, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO18__FUNC_I2S3_BCK, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO19__FUNC_I2S3_LRCK, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO20__FUNC_I2S3_DO, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO21__FUNC_DAP_MD32_SWD, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO22__FUNC_DAP_MD32_SWCK, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO23__FUNC_GPIO23, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO24__FUNC_IO_JTAG_TCK, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO25__FUNC_IO_JTAG_TMS, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO26__FUNC_I2S1_BCK, P30_NO_PULL, P30_NO_SMT)>,	/* I2S1 to the DACs */
+			<P30_OUT_LOW(PINMUX_GPIO27__FUNC_I2S1_LRCK, P30_NO_PULL, P30_NO_SMT)>,	/* I2S1 to the DACs */
+			<P30_OUT_LOW(PINMUX_GPIO28__FUNC_I2S1_DO, P30_NO_PULL, P30_NO_SMT)>,	/* I2S1 to the DACs */
+			<P30_OUT_LOW(PINMUX_GPIO29__FUNC_MSDC1_CLK, P30_NO_PULL, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO30__FUNC_MSDC1_CMD, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO31__FUNC_MSDC1_DAT3, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO32__FUNC_MSDC1_DAT0, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO33__FUNC_MSDC1_DAT2, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO34__FUNC_MSDC1_DAT1, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO35__FUNC_MD1_SIM2_SIO, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO36__FUNC_MD1_SIM2_SRST, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO37__FUNC_MD1_SIM2_SCLK, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO38__FUNC_MD1_SIM1_SCLK, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO39__FUNC_MD1_SIM1_SRST, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO40__FUNC_MD1_SIM1_SIO, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO41__FUNC_GPIO41, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO42__FUNC_GPIO42, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO43__FUNC_DISP_PWM, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO44__FUNC_DSI_TE, P30_PULL_DOWN, P30_NO_SMT)>,	/* DSI TE */
+			<P30_OUT_HIGH(PINMUX_GPIO45__FUNC_LCM_RST, P30_NO_PULL, P30_NO_SMT)>,	/* panel reset */
+			<P30_IN(PINMUX_GPIO46__FUNC_MD_INT2_C2K_UIM1_HOT_PLUG, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO47__FUNC_MD_INT1_C2K_UIM0_HOT_PLUG, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO48__FUNC_SCL5, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO49__FUNC_SDA5, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO50__FUNC_SCL3, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO51__FUNC_SDA3, P30_PULL_UP, P30_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO52__FUNC_BPI_BUS15, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO53__FUNC_BPI_BUS13, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO54__FUNC_BPI_BUS12, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO55__FUNC_BPI_BUS8, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO56__FUNC_BPI_BUS9, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO57__FUNC_BPI_BUS10, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO58__FUNC_GPIO58, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO59__FUNC_RFIC0_BSI_D1, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO60__FUNC_RFIC0_BSI_D0, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO61__FUNC_MIPI1_SDATA, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO62__FUNC_MIPI1_SCLK, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO63__FUNC_MIPI0_SDATA, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO64__FUNC_MIPI0_SCLK, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO65__FUNC_MIPI3_SDATA, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO66__FUNC_MIPI3_SCLK, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO67__FUNC_MIPI2_SDATA, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO68__FUNC_MIPI2_SCLK, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO69__FUNC_BPI_BUS7, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO70__FUNC_BPI_BUS6, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO71__FUNC_BPI_BUS5, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO72__FUNC_BPI_BUS4, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO73__FUNC_BPI_BUS3, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO74__FUNC_BPI_BUS2, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO75__FUNC_BPI_BUS1, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO76__FUNC_BPI_BUS0, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO77__FUNC_BPI_BUS14, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO78__FUNC_BPI_BUS11, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO79__FUNC_BPI_PA_VM1, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO80__FUNC_BPI_PA_VM0, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO81__FUNC_SDA1, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO82__FUNC_SDA0, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO83__FUNC_SCL0, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO84__FUNC_SCL1, P30_PULL_UP, P30_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO85__FUNC_RFIC0_BSI_EN, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO86__FUNC_RFIC0_BSI_CK, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_HIGH(PINMUX_GPIO87__FUNC_GPIO87, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO88__FUNC_GPIO88, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO89__FUNC_SRCLKENAI0, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO90__FUNC_PWM0, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO91__FUNC_GPIO91, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO92__FUNC_KPROW0, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO93__FUNC_KPCOL0, P30_PULL_UP, P30_NO_SMT)>,	/* Previous key */
+			<P30_IN(PINMUX_GPIO94__FUNC_KPCOL1, P30_PULL_UP, P30_NO_SMT)>,	/* Next key */
+			<P30_IN(PINMUX_GPIO95__FUNC_URXD0, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO96__FUNC_UTXD0, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO97__FUNC_GPIO97, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO98__FUNC_GPIO98, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO99__FUNC_CMMCLK0, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO100__FUNC_CMMCLK1, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_HIGH(PINMUX_GPIO101__FUNC_GPIO101, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_HIGH(PINMUX_GPIO102__FUNC_GPIO102, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO103__FUNC_SCL2, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO104__FUNC_SDA2, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO105__FUNC_SCL4, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO106__FUNC_SDA4, P30_PULL_UP, P30_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO107__FUNC_MD_UTXD0, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO108__FUNC_CMMCLK2, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO109__FUNC_MD_URXD0, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO110__FUNC_GPIO110, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO111__FUNC_GPIO111, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO112__FUNC_GPIO112, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO113__FUNC_GPIO113, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO114__FUNC_GPIO114, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO115__FUNC_GPIO115, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO116__FUNC_GPIO116, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO117__FUNC_GPIO117, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO118__FUNC_GPIO118, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO119__FUNC_GPIO119, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO120__FUNC_GPIO120, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO121__FUNC_GPIO121, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO122__FUNC_AUX1_MSDC0_CMD, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO123__FUNC_MSDC0_DAT0, P30_PULL_UP, P30_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO124__FUNC_AUX1_MSDC0_CLK, P30_NO_PULL, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO125__FUNC_MSDC0_DAT2, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO126__FUNC_MSDC0_DAT4, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO127__FUNC_MSDC0_DAT6, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO128__FUNC_MSDC0_DAT1, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO129__FUNC_MSDC0_DAT5, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO130__FUNC_AUX1_MSDC0_DAT7, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO131__FUNC_AUX1_MSDC0_DSL, P30_PULL_DOWN, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO132__FUNC_AUX1_MSDC0_DAT3, P30_PULL_UP, P30_SMT)>,
+			<P30_OUT_HIGH(PINMUX_GPIO133__FUNC_AUX1_MSDC0_RSTB, P30_NO_PULL, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO134__FUNC_RTC32K_CK, P30_PULL_DOWN, P30_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO135__FUNC_WATCHDOG, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO136__FUNC_AUD_CLK_MOSI, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO137__FUNC_AUD_SYNC_MOSI, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO138__FUNC_AUD_DAT_MOSI0, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO139__FUNC_AUD_DAT_MOSI1, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO140__FUNC_AUD_CLK_MISO, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO141__FUNC_AUD_SYNC_MISO, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO142__FUNC_AUD_DAT_MISO0, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO143__FUNC_AUD_DAT_MISO1, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO144__FUNC_PWRAP_SPI0_MI, P30_PULL_DOWN, P30_NO_SMT)>,	/* PWRAP to the MT6357, never change */
+			<P30_OUT_HIGH(PINMUX_GPIO145__FUNC_PWRAP_SPI0_CSN, P30_NO_PULL, P30_NO_SMT)>,	/* PWRAP to the MT6357, never change */
+			<P30_IN(PINMUX_GPIO146__FUNC_PWRAP_SPI0_MO, P30_PULL_DOWN, P30_NO_SMT)>,	/* PWRAP to the MT6357, never change */
+			<P30_OUT_LOW(PINMUX_GPIO147__FUNC_PWRAP_SPI0_CK, P30_NO_PULL, P30_NO_SMT)>,	/* PWRAP to the MT6357, never change */
+			<P30_OUT_LOW(PINMUX_GPIO148__FUNC_SRCLKENA0, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO149__FUNC_SRCLKENA1, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO150__FUNC_TP_URXD2_AO, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO151__FUNC_GPIO151, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO152__FUNC_MD_URXD1, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO153__FUNC_GPIO153, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_HIGH(PINMUX_GPIO154__FUNC_GPIO154, P30_NO_PULL, P30_NO_SMT)>,	/* left DAC reset */
+			<P30_OUT_LOW(PINMUX_GPIO155__FUNC_JTDO_SEL1, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO156__FUNC_JTMS_SEL1, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO157__FUNC_JTDI_SEL1, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO158__FUNC_JTCK_SEL1, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_HIGH(PINMUX_GPIO159__FUNC_GPIO159, P30_NO_PULL, P30_NO_SMT)>,	/* right DAC reset */
+			<P30_OUT_LOW(PINMUX_GPIO160__FUNC_GPIO160, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO161__FUNC_SCL6, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO162__FUNC_SDA6, P30_PULL_UP, P30_SMT)>,
+			<P30_IN(PINMUX_GPIO163__FUNC_GPIO163, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO164__FUNC_GPIO164, P30_NO_PULL, P30_NO_SMT)>,	/* DAC supply enable */
+			<P30_OUT_LOW(PINMUX_GPIO165__FUNC_GPIO165, P30_NO_PULL, P30_NO_SMT)>,	/* DAC supply enable */
+			<P30_IN(PINMUX_GPIO166__FUNC_GPIO166, P30_PULL_UP, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO167__FUNC_GPIO167, P30_PULL_DOWN, P30_NO_SMT)>,	/* anti-pop select */
+			<P30_OUT_LOW(PINMUX_GPIO168__FUNC_GPIO168, P30_PULL_DOWN, P30_NO_SMT)>,	/* anti-pop select */
+			<P30_OUT_LOW(PINMUX_GPIO169__FUNC_GPIO169, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO170__FUNC_GPIO170, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN(PINMUX_GPIO171__FUNC_GPIO171, P30_PULL_DOWN, P30_NO_SMT)>,
+			<P30_OUT_HIGH(PINMUX_GPIO172__FUNC_GPIO172, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO173__FUNC_GPIO173, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_HIGH(PINMUX_GPIO174__FUNC_GPIO174, P30_NO_PULL, P30_NO_SMT)>,	/* touch reset */
+			<P30_OUT_LOW(PINMUX_GPIO175__FUNC_GPIO175, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO176__FUNC_GPIO176, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO177__FUNC_GPIO177, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_OUT_LOW(PINMUX_GPIO178__FUNC_GPIO178, P30_NO_PULL, P30_NO_SMT)>,
+			<P30_IN((MTK_PIN_NO(179) | 0), P30_PULL_DOWN, P30_NO_SMT)>;
+	};
+
+	/*
+	 * Keys as LK reads them. The power key is the MT6357 PWRKEY
+	 * (hardware key 8). No reset, recovery or factory key is set: LK then
+	 * reads all three as hardware key 0, the MT6357 HOMEKEY input. Of the
+	 * matrix, only KPROW0 with KPCOL0 (Previous) and KPCOL1 (Next) is
+	 * wired. LK reads the key map but does not use it. The download-key,
+	 * pwrkey-eint-gpio and pwkey-gpio-din values are the stock ones.
+	 */
+	kp@10010000 {
+		reg = <0 0x10010000 0 0x1000>;
+		mediatek,kpd-key-debounce = <1024>;
+		mediatek,kpd-sw-pwrkey = <KEY_POWER>;
+		mediatek,kpd-hw-pwrkey = <8>;
+		mediatek,kpd-use-extend-type = <0>;
+		mediatek,kpd-hw-map-num = <72>;
+		mediatek,kpd-hw-init-map = <
+			KEY_PREVIOUSSONG KEY_NEXTSONG 0 0 0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0 0 0 0 0
+			0 0 0 0 0 0 0 0 0 0 0 0
+		>;
+		mediatek,kpd-pwrkey-eint-gpio = <0>;
+		mediatek,kpd-pwkey-gpio-din = <0>;
+		mediatek,kpd-hw-dl-key0 = <0>;
+		mediatek,kpd-hw-dl-key1 = <1>;
+		mediatek,kpd-hw-dl-key2 = <8>;
+	};
+
+	/*
+	 * LCD backlight as LK drives it for the boot logo: display PWM
+	 * (mode 5), clock divider 3. LK looks up /odm/led@0 to /odm/led@6 by
+	 * path; led@0-5 are not fitted, which LK assumes for a missing node.
+	 */
+	odm {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@6 {
+			compatible = "mediatek,lcd-backlight";
+			reg = <6>;
+			led_mode = <5>;
+			data = <1>;
+			pwm_config = <0 3 0 0 0>;
+		};
+	};
+
+	/*
+	 * LK adds its carve-outs to /reserved-memory and stops if the kernel
+	 * tree has no such node.
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+	};
+
+	/*
+	 * LK refuses to boot without a node compatible with "mediatek,scp" in
+	 * the kernel tree, and loads the SCP firmware only if that node is
+	 * enabled. The P30 does not use the SCP.
+	 */
+	scp@10500000 {
+		compatible = "mediatek,scp";
+		reg = <0 0x10500000 0 0x40000>,
+		      <0 0x105c0000 0 0x3000>,
+		      <0 0x105c4000 0 0x1000>,
+		      <0 0x105d4000 0 0x6000>;
+		status = "disabled";
+	};
+};
+
+/*
+ * LK starts the kernel command line with /chosen/bootargs and stops if
+ * the property is missing. It fills in kaslr-seed only if the property is
+ * already there with its final size. Android init picks its
+ * hardware-specific configuration by androidboot.hardware, which LK
+ * passes on from here.
+ */
+&{/chosen} {
+	bootargs = "androidboot.hardware=mt6765";
+	kaslr-seed = /bits/ 64 <0>;
+};
+
+/*
+ * LK copies the pinctrl-names of the first "mediatek,mt6765-mmc" node
+ * into a fixed array of six, swaps entries 0-2 with 3-5 and writes them
+ * back when the MSDC0 pin trap selects the alternate eMMC pinout. With
+ * fewer names it writes uninitialised data, with more it overruns the
+ * array. The eMMC node therefore needs exactly six states: the default
+ * pinout in 0-2 and the alternate one in 3-5. The kernel only uses "default" and
+ * "state_uhs", which after LK's swap name the pinout in use.
+ */
+&{/soc/pinctrl@10005000} {
+	mmc0_pull_down_pins: mmc0-1 {
+		cmd-dat-pins {
+			pinmux = <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO128__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO125__FUNC_MSDC0_DAT2>,
+				 <PINMUX_GPIO132__FUNC_AUX1_MSDC0_DAT3>,
+				 <PINMUX_GPIO126__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO129__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO127__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO130__FUNC_AUX1_MSDC0_DAT7>,
+				 <PINMUX_GPIO122__FUNC_AUX1_MSDC0_CMD>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-down-adv = <2>;
+		};
+
+		clk-pins {
+			pinmux = <PINMUX_GPIO124__FUNC_AUX1_MSDC0_CLK>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-down-adv = <2>;
+		};
+
+		ds-pins {
+			pinmux = <PINMUX_GPIO131__FUNC_AUX1_MSDC0_DSL>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-down-adv = <2>;
+		};
+
+		rst-pins {
+			pinmux = <PINMUX_GPIO133__FUNC_AUX1_MSDC0_RSTB>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-up-adv = <1>;
+		};
+	};
+
+	mmc0_alt_pins: mmc0-2 {
+		cmd-dat-pins {
+			pinmux = <PINMUX_GPIO129__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO127__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO126__FUNC_MSDC0_DAT2>,
+				 <PINMUX_GPIO132__FUNC_AUX2_MSDC0_DAT3>,
+				 <PINMUX_GPIO123__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO125__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO128__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO130__FUNC_AUX2_MSDC0_DAT7>,
+				 <PINMUX_GPIO122__FUNC_AUX2_MSDC0_CMD>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-up-adv = <1>;
+		};
+
+		clk-pins {
+			pinmux = <PINMUX_GPIO124__FUNC_AUX2_MSDC0_CLK>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-down-adv = <2>;
+		};
+
+		ds-pins {
+			pinmux = <PINMUX_GPIO131__FUNC_AUX2_MSDC0_DSL>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-down-adv = <2>;
+		};
+
+		rst-pins {
+			pinmux = <PINMUX_GPIO133__FUNC_AUX2_MSDC0_RSTB>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-up-adv = <1>;
+		};
+	};
+
+	mmc0_alt_pull_down_pins: mmc0-3 {
+		cmd-dat-pins {
+			pinmux = <PINMUX_GPIO129__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO127__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO126__FUNC_MSDC0_DAT2>,
+				 <PINMUX_GPIO132__FUNC_AUX2_MSDC0_DAT3>,
+				 <PINMUX_GPIO123__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO125__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO128__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO130__FUNC_AUX2_MSDC0_DAT7>,
+				 <PINMUX_GPIO122__FUNC_AUX2_MSDC0_CMD>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-down-adv = <2>;
+		};
+
+		clk-pins {
+			pinmux = <PINMUX_GPIO124__FUNC_AUX2_MSDC0_CLK>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-down-adv = <2>;
+		};
+
+		ds-pins {
+			pinmux = <PINMUX_GPIO131__FUNC_AUX2_MSDC0_DSL>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-down-adv = <2>;
+		};
+
+		rst-pins {
+			pinmux = <PINMUX_GPIO133__FUNC_AUX2_MSDC0_RSTB>;
+			drive-strength = <4>;
+			input-enable;
+			input-schmitt-enable;
+			mediatek,pull-up-adv = <1>;
+		};
+	};
+};
+
+/* pinctrl-0 and pinctrl-1 stay as mt6765-zaqe-p30.dts sets them. */
+&{/soc/mmc@11230000} {
+	pinctrl-names = "default", "state_uhs", "pull_down",
+			"default_3g", "state_uhs_3g", "pull_down_3g";
+	pinctrl-2 = <&mmc0_pull_down_pins>;
+	pinctrl-3 = <&mmc0_alt_pins>;
+	pinctrl-4 = <&mmc0_alt_pins>;
+	pinctrl-5 = <&mmc0_alt_pull_down_pins>;
+};
