@@ -7,6 +7,7 @@
 #include <linux/devfreq.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_opp.h>
@@ -242,6 +243,24 @@ static int mtk_ccifreq_opp_notifier(struct notifier_block *nb,
 	return 0;
 }
 
+static int mtk_ccifreq_set_speed_bin(struct device *dev)
+{
+	u32 speed_bin;
+	int ret;
+
+	ret = nvmem_cell_read_u32(dev, "speed-bin", &speed_bin);
+	if (ret == -ENOENT || ret == -EOPNOTSUPP)
+		return 0;
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to read speed bin\n");
+
+	ret = devm_pm_opp_set_supported_hw(dev, &speed_bin, 1);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to set speed bin\n");
+
+	return 0;
+}
+
 static struct devfreq_dev_profile mtk_ccifreq_profile = {
 	.target = mtk_ccifreq_target,
 };
@@ -264,6 +283,10 @@ static int mtk_ccifreq_probe(struct platform_device *pdev)
 				of_device_get_match_data(&pdev->dev);
 	mutex_init(&drv->reg_lock);
 	platform_set_drvdata(pdev, drv);
+
+	ret = mtk_ccifreq_set_speed_bin(dev);
+	if (ret)
+		return ret;
 
 	drv->cci_clk = devm_clk_get(dev, "cci");
 	if (IS_ERR(drv->cci_clk)) {
