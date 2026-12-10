@@ -25,6 +25,18 @@ properties:
       the input subsystem axis to map to this rotary encoder.
       Defaults to 0 (ABS_X / REL_X)
 
+  linux,code-cw:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Key code reported, as a press and a release, for each clockwise
+      step. With it, the encoder reports keys instead of an axis.
+
+  linux,code-ccw:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Key code reported, as a press and a release, for each
+      counter-clockwise step.
+
   rotary-encoder,steps:
     $ref: /schemas/types.yaml#/definitions/uint32
     default: 24
@@ -76,6 +88,18 @@ required:
   - compatible
   - gpios
 
+dependentRequired:
+  linux,code-cw: [ "linux,code-ccw" ]
+  linux,code-ccw: [ "linux,code-cw" ]
+
+dependentSchemas:
+  linux,code-cw:
+    properties:
+      linux,axis: false
+      rotary-encoder,steps: false
+      rotary-encoder,relative-axis: false
+      rotary-encoder,rollover: false
+
 additionalProperties: false
 
 examples:
@@ -86,5 +110,16 @@ examples:
         linux,axis = <0>; /* REL_X */
         rotary-encoder,encoding = "gray";
         rotary-encoder,relative-axis;
+    };
+
+  - |
+    #include <dt-bindings/input/input.h>
+
+    rotary {
+        compatible = "rotary-encoder";
+        gpios = <&gpio 11 1>, <&gpio 10 0>;
+        rotary-encoder,encoding = "gray";
+        linux,code-cw = <KEY_VOLUMEUP>;
+        linux,code-ccw = <KEY_VOLUMEDOWN>;
     };
 
