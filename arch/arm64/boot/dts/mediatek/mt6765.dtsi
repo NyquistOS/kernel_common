@@ -356,6 +356,12 @@
 			clocks = <&clk13m>;
 		};
 
+		mcucfg: syscon@10200000 {
+			compatible = "mediatek,mt6765-mcucfg", "syscon";
+			reg = <0 0x10200000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
 		sysirq: interrupt-controller@10200a80 {
 			compatible = "mediatek,mt6765-sysirq",
 				     "mediatek,mt6577-sysirq";
