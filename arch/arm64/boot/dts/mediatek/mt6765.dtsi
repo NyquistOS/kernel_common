@@ -564,6 +564,13 @@
 			status = "disabled";
 		};
 
+		efuse: efuse@11c50000 {
+			compatible = "mediatek,mt6765-efuse", "mediatek,efuse";
+			reg = <0 0x11c50000 0 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+		};
+
 		mipi_tx0: dsi-phy@11c80000 {
 			compatible = "mediatek,mt6765-mipi-tx",
 				     "mediatek,mt8183-mipi-tx";
