@@ -11,6 +11,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/regulator/driver.h>
 #include <linux/types.h>
 #include <linux/usb/phy.h>
 #include <linux/device.h>
@@ -149,6 +150,10 @@
 
 #define BQ256XX_REG_RST		BIT(7)
 
+#define BQ256XX_OTG_CONFIG	BIT(5)
+#define BQ256XX_BOOST_LIM	BIT(7)
+#define BQ256XX_BOOSTV_MASK	GENMASK(5, 4)
+
 /**
  * struct bq256xx_init_data -
  * @ichg: fast charge current
@@ -281,6 +286,8 @@ struct bq256xx_device {
  * @bq256xx_max_vbatreg: maximum battery regulation voltage in microvolts
  *
  * @has_usb_detect: indicates whether device has BC1.2 detection
+ *
+ * @has_otg_vbus: indicates whether device can boost VBUS for USB OTG
  */
 struct bq256xx_chip_info {
 	int model_id;
@@ -314,6 +321,8 @@ struct bq256xx_chip_info {
 	int bq256xx_max_vbatreg;
 
 	bool has_usb_detect;
+
+	bool has_otg_vbus;
 };
 
 static int bq256xx_watchdog_time[BQ256XX_NUM_WD_VAL] = {
@@ -1270,6 +1279,7 @@ static bool bq256xx_is_volatile_reg(struct device *dev, unsigned int reg)
 {
 	switch (reg) {
 	case BQ256XX_INPUT_CURRENT_LIMIT:
+	case BQ256XX_CHARGER_CONTROL_0:
 	case BQ256XX_CHARGER_STATUS_0...BQ256XX_CHARGER_STATUS_2:
 		return true;
 	default:
@@ -1341,6 +1351,7 @@ static const struct bq256xx_chip_info bq256xx_chip_info_tbl[] = {
 		.bq256xx_max_vbatreg = BQ2560X_VBATREG_MAX_uV,
 
 		.has_usb_detect = false,
+		.has_otg_vbus = true,
 	},
 
 	[BQ25600D] = {
@@ -1373,6 +1384,7 @@ static const struct bq256xx_chip_info bq256xx_chip_info_tbl[] = {
 		.bq256xx_max_vbatreg = BQ2560X_VBATREG_MAX_uV,
 
 		.has_usb_detect = true,
+		.has_otg_vbus = true,
 	},
 
 	[BQ25601] = {
@@ -1405,6 +1417,7 @@ static const struct bq256xx_chip_info bq256xx_chip_info_tbl[] = {
 		.bq256xx_max_vbatreg = BQ2560X_VBATREG_MAX_uV,
 
 		.has_usb_detect = false,
+		.has_otg_vbus = true,
 	},
 
 	[BQ25601D] = {
@@ -1437,6 +1450,7 @@ static const struct bq256xx_chip_info bq256xx_chip_info_tbl[] = {
 		.bq256xx_max_vbatreg = BQ2560X_VBATREG_MAX_uV,
 
 		.has_usb_detect = true,
+		.has_otg_vbus = true,
 	},
 
 	[BQ25611D] = {
@@ -1535,6 +1549,67 @@ static const struct bq256xx_chip_info bq256xx_chip_info_tbl[] = {
 		.has_usb_detect = false,
 	},
 };
+
+#ifdef CONFIG_REGULATOR
+static const unsigned int bq2560x_boost_volt_values[] = {
+	4850000, 5000000, 5150000, 5300000
+};
+
+static const unsigned int bq2560x_boost_curr_values[] = {
+	500000, 1200000
+};
+
+static const struct regulator_ops bq2560x_vbus_ops = {
+	.enable = regulator_enable_regmap,
+	.disable = regulator_disable_regmap,
+	.is_enabled = regulator_is_enabled_regmap,
+	.list_voltage = regulator_list_voltage_table,
+	.set_voltage_sel = regulator_set_voltage_sel_regmap,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+	.set_current_limit = regulator_set_current_limit_regmap,
+	.get_current_limit = regulator_get_current_limit_regmap,
+};
+
+static const struct regulator_desc bq2560x_vbus_desc = {
+	.name = "usb_otg_vbus",
+	.of_match = "usb-otg-vbus",
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.ops = &bq2560x_vbus_ops,
+	.volt_table = bq2560x_boost_volt_values,
+	.n_voltages = ARRAY_SIZE(bq2560x_boost_volt_values),
+	.vsel_reg = BQ256XX_CHARGER_CONTROL_2,
+	.vsel_mask = BQ256XX_BOOSTV_MASK,
+	.curr_table = bq2560x_boost_curr_values,
+	.n_current_limits = ARRAY_SIZE(bq2560x_boost_curr_values),
+	.csel_reg = BQ256XX_CHARGE_CURRENT_LIMIT,
+	.csel_mask = BQ256XX_BOOST_LIM,
+	.enable_reg = BQ256XX_CHARGER_CONTROL_0,
+	.enable_mask = BQ256XX_OTG_CONFIG,
+};
+
+static int bq256xx_register_vbus_regulator(struct bq256xx_device *bq)
+{
+	struct regulator_config cfg = {
+		.dev = bq->dev,
+		.driver_data = bq,
+		.regmap = bq->regmap,
+	};
+	struct regulator_dev *rdev;
+
+	rdev = devm_regulator_register(bq->dev, &bq2560x_vbus_desc, &cfg);
+	if (IS_ERR(rdev))
+		return dev_err_probe(bq->dev, PTR_ERR(rdev),
+				     "Failed to register the OTG regulator\n");
+
+	return 0;
+}
+#else
+static int bq256xx_register_vbus_regulator(struct bq256xx_device *bq)
+{
+	return 0;
+}
+#endif
 
 static int bq256xx_power_supply_init(struct bq256xx_device *bq,
 		struct power_supply_config *psy_cfg, struct device *dev)
@@ -1715,6 +1790,12 @@ static int bq256xx_probe(struct i2c_client *client)
 	}
 
 	i2c_set_clientdata(client, bq);
+
+	if (bq->chip_info->has_otg_vbus) {
+		ret = bq256xx_register_vbus_regulator(bq);
+		if (ret)
+			return ret;
+	}
 
 	ret = bq256xx_parse_dt(bq, &psy_cfg, dev);
 	if (ret) {
