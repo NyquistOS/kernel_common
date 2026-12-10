@@ -10,6 +10,7 @@
 #include <linux/cpumask.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -52,6 +53,7 @@ struct mtk_cpu_dvfs_info {
 	/* Avoid race condition for regulators between notify and policy */
 	struct mutex reg_lock;
 	struct notifier_block opp_nb;
+	int opp_token;
 	unsigned int opp_cpu;
 	unsigned long current_freq;
 	const struct mtk_cpufreq_platform_data *soc_data;
@@ -381,6 +383,27 @@ static struct device *of_get_cci(struct device *cpu_dev)
 	return &pdev->dev;
 }
 
+static int mtk_cpufreq_set_speed_bin(struct mtk_cpu_dvfs_info *info)
+{
+	struct device *cpu_dev = info->cpu_dev;
+	u32 speed_bin;
+	int ret;
+
+	ret = nvmem_cell_read_u32(cpu_dev, "speed_grade", &speed_bin);
+	if (ret == -ENOENT || ret == -EOPNOTSUPP)
+		return 0;
+	if (ret)
+		return dev_err_probe(cpu_dev, ret, "failed to read speed bin\n");
+
+	ret = dev_pm_opp_set_supported_hw(cpu_dev, &speed_bin, 1);
+	if (ret < 0)
+		return dev_err_probe(cpu_dev, ret, "failed to set speed bin\n");
+
+	info->opp_token = ret;
+
+	return 0;
+}
+
 static int mtk_cpu_dvfs_info_init(struct mtk_cpu_dvfs_info *info, int cpu)
 {
 	struct device *cpu_dev;
@@ -458,10 +481,14 @@ static int mtk_cpu_dvfs_info_init(struct mtk_cpu_dvfs_info *info, int cpu)
 		goto out_disable_sram_reg;
 	}
 
+	ret = mtk_cpufreq_set_speed_bin(info);
+	if (ret)
+		goto out_disable_sram_reg;
+
 	ret = dev_pm_opp_of_cpumask_add_table(&info->cpus);
 	if (ret) {
 		dev_err_probe(cpu_dev, ret, "cpu%d: no OPP table\n", cpu);
-		goto out_disable_sram_reg;
+		goto out_clear_opp_config;
 	}
 
 	ret = clk_prepare_enable(info->cpu_clk);
@@ -533,6 +560,9 @@ out_disable_mux_clock:
 out_free_opp_table:
 	dev_pm_opp_of_cpumask_remove_table(&info->cpus);
 
+out_clear_opp_config:
+	dev_pm_opp_clear_config(info->opp_token);
+
 out_disable_sram_reg:
 	if (info->sram_reg)
 		regulator_disable(info->sram_reg);
@@ -574,6 +604,7 @@ static void mtk_cpu_dvfs_info_release(struct mtk_cpu_dvfs_info *info)
 	clk_put(info->inter_clk);
 	dev_pm_opp_of_cpumask_remove_table(&info->cpus);
 	dev_pm_opp_unregister_notifier(info->cpu_dev, &info->opp_nb);
+	dev_pm_opp_clear_config(info->opp_token);
 	if (info->soc_data->ccifreq_supported)
 		put_device(info->cci_dev);
 }
