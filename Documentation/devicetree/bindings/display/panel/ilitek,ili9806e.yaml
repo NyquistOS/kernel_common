@@ -18,6 +18,7 @@ properties:
       - enum:
           - densitron,dmt028vghmcmi-1d
           - ortustech,com35h3p70ulc
+          - zaqe,p30-panel
       - const: ilitek,ili9806e
 
   reg:
