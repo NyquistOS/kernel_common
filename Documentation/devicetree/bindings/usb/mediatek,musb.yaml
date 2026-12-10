@@ -71,9 +71,19 @@ properties:
     description: Connector for dual role switch
     type: object
 
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description:
+      Link to a USB connector described elsewhere, such as the connector
+      of a USB Type-C port controller, which drives the role switch.
+
 dependencies:
-  usb-role-switch: [ connector ]
+  usb-role-switch:
+    oneOf:
+      - required: [ connector ]
+      - required: [ port ]
   connector: [ usb-role-switch ]
+  port: [ usb-role-switch ]
 
 required:
   - compatible
