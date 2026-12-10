@@ -369,6 +369,15 @@
 			#iommu-cells = <1>;
 		};
 
+		gce: mailbox@10238000 {
+			compatible = "mediatek,mt6765-gce", "mediatek,mt8173-gce";
+			reg = <0 0x10238000 0 0x4000>;
+			interrupts = <GIC_SPI 154 IRQ_TYPE_LEVEL_LOW>;
+			#mbox-cells = <2>;
+			clocks = <&infracfg CLK_IFR_GCE>;
+			clock-names = "gce";
+		};
+
 		uart0: serial@11002000 {
 			compatible = "mediatek,mt6765-uart",
 				     "mediatek,mt6577-uart";
