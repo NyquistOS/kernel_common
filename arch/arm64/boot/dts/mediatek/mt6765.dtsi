@@ -569,6 +569,10 @@
 			reg = <0 0x11c50000 0 0x1000>;
 			#address-cells = <1>;
 			#size-cells = <1>;
+
+			mipi_tx_calibration: calib@190 {
+				reg = <0x190 0xc>;
+			};
 		};
 
 		mipi_tx0: dsi-phy@11c80000 {
@@ -579,6 +583,8 @@
 			#clock-cells = <0>;
 			#phy-cells = <0>;
 			clock-output-names = "mipi_tx0_pll";
+			nvmem-cells = <&mipi_tx_calibration>;
+			nvmem-cell-names = "calibration-data";
 			status = "disabled";
 		};
 
