@@ -590,7 +590,7 @@
 		};
 
 		efuse: efuse@11c50000 {
-			compatible = "mediatek,mt6765-efuse", "mediatek,efuse";
+			compatible = "mediatek,mt6765-efuse";
 			reg = <0 0x11c50000 0 0x1000>;
 			#address-cells = <1>;
 			#size-cells = <1>;
@@ -605,6 +605,10 @@
 
 			auxadc_calibration: calib@198 {
 				reg = <0x198 0x4>;
+			};
+
+			cpu_speedbin: cpu-speedbin@7e0 {
+				reg = <0x7e0 0x4>;
 			};
 		};
 
