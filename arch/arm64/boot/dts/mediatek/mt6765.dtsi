@@ -18,6 +18,15 @@
 	#address-cells = <2>;
 	#size-cells = <2>;
 
+	cci: cci {
+		compatible = "mediatek,mt6765-cci";
+		clocks = <&mcucfg CLK_MCU_BUS_SEL>, <&clk26m>;
+		clock-names = "cci", "intermediate";
+		nvmem-cells = <&cpu_speedbin>;
+		nvmem-cell-names = "speed-bin";
+		status = "disabled";
+	};
+
 	cpus {
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -59,8 +68,14 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x000>;
 			enable-method = "psci";
+			clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
+			clock-names = "cpu", "intermediate";
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_0>;
+			nvmem-cells = <&cpu_speedbin>;
+			nvmem-cell-names = "speed_grade";
+			#cooling-cells = <2>;
+			mediatek,cci = <&cci>;
 		};
 
 		cpu1: cpu@1 {
@@ -68,8 +83,14 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x001>;
 			enable-method = "psci";
+			clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
+			clock-names = "cpu", "intermediate";
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_0>;
+			nvmem-cells = <&cpu_speedbin>;
+			nvmem-cell-names = "speed_grade";
+			#cooling-cells = <2>;
+			mediatek,cci = <&cci>;
 		};
 
 		cpu2: cpu@2 {
@@ -77,8 +98,14 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x002>;
 			enable-method = "psci";
+			clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
+			clock-names = "cpu", "intermediate";
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_0>;
+			nvmem-cells = <&cpu_speedbin>;
+			nvmem-cell-names = "speed_grade";
+			#cooling-cells = <2>;
+			mediatek,cci = <&cci>;
 		};
 
 		cpu3: cpu@3 {
@@ -86,8 +113,14 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x003>;
 			enable-method = "psci";
+			clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
+			clock-names = "cpu", "intermediate";
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_0>;
+			nvmem-cells = <&cpu_speedbin>;
+			nvmem-cell-names = "speed_grade";
+			#cooling-cells = <2>;
+			mediatek,cci = <&cci>;
 		};
 
 		cpu4: cpu@100 {
@@ -95,8 +128,14 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x100>;
 			enable-method = "psci";
+			clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
+			clock-names = "cpu", "intermediate";
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_1>;
+			nvmem-cells = <&cpu_speedbin>;
+			nvmem-cell-names = "speed_grade";
+			#cooling-cells = <2>;
+			mediatek,cci = <&cci>;
 		};
 
 		cpu5: cpu@101 {
@@ -104,8 +143,14 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x101>;
 			enable-method = "psci";
+			clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
+			clock-names = "cpu", "intermediate";
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_1>;
+			nvmem-cells = <&cpu_speedbin>;
+			nvmem-cell-names = "speed_grade";
+			#cooling-cells = <2>;
+			mediatek,cci = <&cci>;
 		};
 
 		cpu6: cpu@102 {
@@ -113,8 +158,14 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x102>;
 			enable-method = "psci";
+			clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
+			clock-names = "cpu", "intermediate";
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_1>;
+			nvmem-cells = <&cpu_speedbin>;
+			nvmem-cell-names = "speed_grade";
+			#cooling-cells = <2>;
+			mediatek,cci = <&cci>;
 		};
 
 		cpu7: cpu@103 {
@@ -122,8 +173,14 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x103>;
 			enable-method = "psci";
+			clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
+			clock-names = "cpu", "intermediate";
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_1>;
+			nvmem-cells = <&cpu_speedbin>;
+			nvmem-cell-names = "speed_grade";
+			#cooling-cells = <2>;
+			mediatek,cci = <&cci>;
 		};
 
 		l2_0: l2-cache0 {
