@@ -1497,3 +1497,14 @@
 &u2phy {
 	status = "okay";
 };
+
+/*
+ * MediaTek's ATF on the P30 takes the watchdog interrupt as a secure FIQ
+ * and resets the system from it, keeping the DRAM contents for its dump
+ * flow. A watchdog with a pretimeout interrupt would reset at the
+ * pretimeout instead of reaching the kernel, so it gets no interrupt and
+ * resets at its timeout.
+ */
+&watchdog {
+	/delete-property/ interrupts;
+};
