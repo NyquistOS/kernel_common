@@ -391,6 +391,17 @@
 			clock-names = "gce";
 		};
 
+		auxadc: adc@11001000 {
+			compatible = "mediatek,mt6765-auxadc";
+			reg = <0 0x11001000 0 0x1000>;
+			clocks = <&infracfg CLK_IFR_AUXADC>;
+			clock-names = "main";
+			#io-channel-cells = <1>;
+			nvmem-cells = <&auxadc_calibration>;
+			nvmem-cell-names = "calibration-data";
+			status = "disabled";
+		};
+
 		uart0: serial@11002000 {
 			compatible = "mediatek,mt6765-uart",
 				     "mediatek,mt6577-uart";
@@ -572,6 +583,10 @@
 
 			mipi_tx_calibration: calib@190 {
 				reg = <0x190 0xc>;
+			};
+
+			auxadc_calibration: calib@198 {
+				reg = <0x198 0x4>;
 			};
 		};
 
