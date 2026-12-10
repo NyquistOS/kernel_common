@@ -401,6 +401,17 @@
 			status = "disabled";
 		};
 
+		disp_pwm: pwm@1100e000 {
+			compatible = "mediatek,mt6765-disp-pwm";
+			reg = <0 0x1100e000 0 0x1000>;
+			interrupts = <GIC_SPI 203 IRQ_TYPE_LEVEL_HIGH>;
+			#pwm-cells = <2>;
+			clocks = <&topckgen CLK_TOP_DISP_PWM_SEL>,
+				 <&infracfg CLK_IFR_DISP_PWM>;
+			clock-names = "main", "mm";
+			status = "disabled";
+		};
+
 		usb: usb@11200000 {
 			compatible = "mediatek,mt6765-musb", "mediatek,mtk-musb";
 			reg = <0 0x11200000 0 0x1000>;
