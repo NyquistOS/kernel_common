@@ -41,6 +41,7 @@
 #define BQ256XX_IINDPM_MIN_uA		100000
 #define BQ256XX_IINDPM_MAX_uA		3200000
 #define BQ256XX_IINDPM_DEF_uA		2400000
+#define BQ256XX_IINDPM_USB_DEF_uA	500000
 
 #define BQ256XX_TS_IGNORE		BIT(6)
 #define BQ256XX_TS_IGNORE_SHIFT		6
@@ -1250,6 +1251,38 @@ static int bq256xx_property_is_writeable(struct power_supply *psy,
 	}
 }
 
+/*
+ * Follow the current that the supplier of the charger input, such as a
+ * USB Type-C port, allows. A supplier that knows of no more than default
+ * USB power gets the USB 2.0 limit. The limit never goes above the input
+ * current limit from the firmware.
+ */
+static void bq256xx_external_power_changed(struct power_supply *psy)
+{
+	struct bq256xx_device *bq = power_supply_get_drvdata(psy);
+	union power_supply_propval val;
+	int iindpm;
+	int ret;
+
+	ret = power_supply_get_property_from_supplier(psy,
+						      POWER_SUPPLY_PROP_CURRENT_MAX,
+						      &val);
+	if (ret)
+		return;
+
+	iindpm = val.intval > 0 ? val.intval : BQ256XX_IINDPM_USB_DEF_uA;
+	iindpm = min_t(int, iindpm, bq->init_data.iindpm);
+
+	ret = bq->chip_info->bq256xx_set_iindpm(bq, iindpm);
+	if (ret) {
+		dev_err(bq->dev, "Failed to set the input current limit: %d\n",
+			ret);
+		return;
+	}
+
+	power_supply_changed(psy);
+}
+
 static const struct power_supply_desc bq256xx_power_supply_desc = {
 	.name = "bq256xx-charger",
 	.type = POWER_SUPPLY_TYPE_USB,
@@ -1263,6 +1296,7 @@ static const struct power_supply_desc bq256xx_power_supply_desc = {
 	.get_property = bq256xx_get_charger_property,
 	.set_property = bq256xx_set_charger_property,
 	.property_is_writeable = bq256xx_property_is_writeable,
+	.external_power_changed = bq256xx_external_power_changed,
 };
 
 static struct power_supply_desc bq256xx_battery_desc = {
@@ -1845,6 +1879,9 @@ static int bq256xx_probe(struct i2c_client *client)
 		dev_err(dev, "Cannot initialize the chip.\n");
 		return ret;
 	}
+
+	/* The supplier may have set its current before the chip was set up */
+	bq256xx_external_power_changed(bq->charger);
 
 	return ret;
 }
