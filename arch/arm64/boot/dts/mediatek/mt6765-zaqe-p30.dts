@@ -111,6 +111,25 @@
  * Previous and Next are the two keys of the matrix, on KPCOL0 and KPCOL1
  * with the internal KPROW0.
  */
+&i2c0 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c0_pins>;
+	status = "okay";
+
+	touchscreen@5a {
+		compatible = "hynitron,cst328";
+		reg = <0x5a>;
+		interrupts-extended = <&pio 0 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 174 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&mt6357_vldo28_reg>;
+		touchscreen-size-x = <480>;
+		touchscreen-size-y = <854>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_pins>;
+	};
+};
+
 &keypad {
 	keypad,num-rows = <1>;
 	keypad,num-columns = <2>;
@@ -199,6 +218,15 @@
 		pwm-pins {
 			pinmux = <PINMUX_GPIO43__FUNC_DISP_PWM>;
 			bias-disable;
+		};
+	};
+
+	i2c0_pins: i2c0-0 {
+		bus-pins {
+			pinmux = <PINMUX_GPIO82__FUNC_SDA0>,
+				 <PINMUX_GPIO83__FUNC_SCL0>;
+			bias-pull-up;
+			input-schmitt-enable;
 		};
 	};
 
@@ -317,6 +345,19 @@
 			pinmux = <PINMUX_GPIO9__FUNC_GPIO9>;
 			bias-pull-up;
 			input-enable;
+		};
+	};
+
+	touch_pins: touch-0 {
+		irq-pins {
+			pinmux = <PINMUX_GPIO0__FUNC_GPIO0>;
+			bias-pull-up;
+			input-enable;
+		};
+
+		reset-pins {
+			pinmux = <PINMUX_GPIO174__FUNC_GPIO174>;
+			bias-disable;
 		};
 	};
 
