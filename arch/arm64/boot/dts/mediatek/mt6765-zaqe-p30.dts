@@ -1150,6 +1150,16 @@
 	regulator-always-on;
 };
 
+/*
+ * The eMMC supply is switched by its consumer, as with the stock firmware:
+ * at shutdown and reboot the MMC core sends the card the power-off
+ * notification and then cuts its power. A SoC reset resets the PMIC
+ * registers through WDTRSTB, which turns VEMC back on for the boot ROM.
+ */
+&mt6357_vemc_reg {
+	/delete-property/ regulator-always-on;
+};
+
 &mt6357_vio28_reg {
 	regulator-always-on;
 };
