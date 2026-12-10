@@ -834,6 +834,30 @@ done:
 	return ret;
 }
 
+/*
+ * The VBUS supply can be the boost converter of a charger that takes its
+ * input current limit from the power supply of this port, and so cannot
+ * probe before this driver has registered the port. Take the supply at
+ * probe when it is there, or else when VBUS is first turned on.
+ *
+ * Called with chip->lock held, or from probe.
+ */
+static int fusb302_get_vbus_supply(struct fusb302_chip *chip)
+{
+	struct regulator *vbus;
+
+	if (chip->vbus)
+		return 0;
+
+	vbus = devm_regulator_get(chip->dev, "vbus");
+	if (IS_ERR(vbus))
+		return PTR_ERR(vbus);
+
+	chip->vbus = vbus;
+
+	return 0;
+}
+
 static int tcpm_set_vbus(struct tcpc_dev *dev, bool on, bool charge)
 {
 	struct fusb302_chip *chip = container_of(dev, struct fusb302_chip,
@@ -846,7 +870,9 @@ static int tcpm_set_vbus(struct tcpc_dev *dev, bool on, bool charge)
 	} else {
 		if (on) {
 			fusb302_set_vbus_discharge(chip, false);
-			ret = regulator_enable(chip->vbus);
+			ret = fusb302_get_vbus_supply(chip);
+			if (!ret)
+				ret = regulator_enable(chip->vbus);
 		} else {
 			ret = regulator_disable(chip->vbus);
 		}
@@ -1846,9 +1872,9 @@ static int fusb302_probe(struct i2c_client *client)
 			return PTR_ERR(chip->extcon);
 	}
 
-	chip->vbus = devm_regulator_get(chip->dev, "vbus");
-	if (IS_ERR(chip->vbus))
-		return PTR_ERR(chip->vbus);
+	ret = fusb302_get_vbus_supply(chip);
+	if (ret && ret != -EPROBE_DEFER)
+		return ret;
 
 	chip->wq = create_singlethread_workqueue(dev_name(chip->dev));
 	if (!chip->wq)
