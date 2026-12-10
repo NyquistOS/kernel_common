@@ -13,7 +13,8 @@
 #include <linux/property.h>
 
 struct mtk_efuse_pdata {
-	bool uses_post_processing;
+	void (*fixup_dt_cell_info)(struct nvmem_device *nvmem,
+				   struct nvmem_cell_info *cell);
 };
 
 struct mtk_efuse_priv {
@@ -86,8 +87,7 @@ static int mtk_efuse_probe(struct platform_device *pdev)
 	econfig.size = resource_size(res);
 	econfig.priv = priv;
 	econfig.dev = dev;
-	if (pdata->uses_post_processing)
-		econfig.fixup_dt_cell_info = &mtk_efuse_fixup_dt_cell_info;
+	econfig.fixup_dt_cell_info = pdata->fixup_dt_cell_info;
 	nvmem = devm_nvmem_register(dev, &econfig);
 	if (IS_ERR(nvmem))
 		return PTR_ERR(nvmem);
@@ -102,11 +102,10 @@ static int mtk_efuse_probe(struct platform_device *pdev)
 }
 
 static const struct mtk_efuse_pdata mtk_mt8186_efuse_pdata = {
-	.uses_post_processing = true,
+	.fixup_dt_cell_info = mtk_efuse_fixup_dt_cell_info,
 };
 
 static const struct mtk_efuse_pdata mtk_efuse_pdata = {
-	.uses_post_processing = false,
 };
 
 static const struct of_device_id mtk_efuse_of_match[] = {
