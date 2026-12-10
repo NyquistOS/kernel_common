@@ -10,6 +10,12 @@ description: |
   MediaTek's efuse is used for storing calibration data, it can be accessed
   on ARM devices usiong I/O mapped memory.
 
+  On MT6765, a "cpu-speedbin" cell at the 32-bit word 0x7e0 reads as a
+  bitmask for opp-supported-hw: bit (2 * segment + ly) is set, where the
+  segment comes from the low byte of that word (MT6765_CPU_SEG_* in
+  dt-bindings/nvmem/mediatek,mt6765-efuse.h) and ly is bit 1 of the
+  FAB_INFO2 word at 0x7a8.
+
 maintainers:
   - Andrew-CT Chen <andrew-ct.chen@mediatek.com>
   - Lala Lin <lala.lin@mediatek.com>
@@ -27,7 +33,9 @@ properties:
       - items:
           - const: mediatek,mt8188-efuse
           - const: mediatek,mt8186-efuse
-      - const: mediatek,mt8186-efuse
+      - enum:
+          - mediatek,mt6765-efuse
+          - mediatek,mt8186-efuse
 
       - items:
           - enum:
@@ -36,12 +44,11 @@ properties:
           - const: mediatek,efuse
         deprecated: true
         description: Some compatibles also imply a decoding scheme for the
-          "gpu-speedbin" cell, and thus are not backward compatible to the
-          generic "mediatek,efuse" compatible.
+          "gpu-speedbin" or "cpu-speedbin" cell, and thus are not backward
+          compatible to the generic "mediatek,efuse" compatible.
 
       - items:
           - enum:
-              - mediatek,mt6765-efuse
               - mediatek,mt7622-efuse
               - mediatek,mt7623-efuse
               - mediatek,mt7981-efuse
