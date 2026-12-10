@@ -10,6 +10,7 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/nvmem/mediatek,mt6765-efuse.h>
 #include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
+#include <dt-bindings/usb/pd.h>
 #include "mt6765.dtsi"
 #include "mt6357.dtsi"
 
@@ -989,6 +990,41 @@
 	status = "okay";
 
 	/*
+	 * The USB Type-C port controller. Its power data objects are those of
+	 * the stock firmware: sink 5 V 2 A, source 5 V 1 A. The charger draws
+	 * at most 1.5 A.
+	 */
+	typec: typec@22 {
+		compatible = "awinic,aw35615", "fcs,fusb302";
+		reg = <0x22>;
+		interrupts-extended = <&pio 12 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&typec_pins>;
+		vbus-supply = <&usb_otg_vbus>;
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			data-role = "dual";
+			power-role = "dual";
+			try-power-role = "sink";
+			source-pdos = <PDO_FIXED(5000, 1000, PDO_FIXED_DUAL_ROLE |
+						 PDO_FIXED_DATA_SWAP |
+						 PDO_FIXED_USB_COMM)>;
+			sink-pdos = <PDO_FIXED(5000, 2000, PDO_FIXED_DUAL_ROLE |
+					       PDO_FIXED_DATA_SWAP |
+					       PDO_FIXED_USB_COMM)>;
+			op-sink-microwatt = <7500000>;
+
+			port {
+				typec_hs: endpoint {
+					remote-endpoint = <&usb_role_switch>;
+				};
+			};
+		};
+	};
+
+	/*
 	 * MEMSensing MSA311 accelerometer, polled (no interrupt line) and
 	 * powered from an always-on rail. It is turned 180 degrees about the
 	 * device's X axis, facing the back: its X axis is the device's X
@@ -1006,7 +1042,8 @@
 	/*
 	 * The battery charger, without an interrupt line. The input voltage
 	 * limit (4.6 V) and the input current cap (1.5 A) are those of the
-	 * stock firmware. Its boost converter supplies VBUS in host mode.
+	 * stock firmware; below that, it follows the current the USB Type-C
+	 * port allows. Its boost converter supplies VBUS in host mode.
 	 */
 	charger@6b {
 		compatible = "ti,bq25601";
@@ -1014,6 +1051,7 @@
 		input-voltage-limit-microvolt = <4600000>;
 		input-current-limit-microamp = <1500000>;
 		monitored-battery = <&battery>;
+		power-supplies = <&typec>;
 
 		usb_otg_vbus: usb-otg-vbus {
 			regulator-name = "usb_otg_vbus";
@@ -1261,6 +1299,14 @@
 		};
 	};
 
+	typec_pins: typec-0 {
+		irq-pins {
+			pinmux = <PINMUX_GPIO12__FUNC_GPIO12>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
 	uart0_pins: uart0-0 {
 		rx-tx-pins {
 			pinmux = <PINMUX_GPIO95__FUNC_URXD0>,
@@ -1284,11 +1330,18 @@
 	status = "okay";
 };
 
-/* The USB data role follows the Type-C controller once it is described. */
+/* The USB data role follows the Type-C port controller. */
 &usb {
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
 	vusb33-supply = <&mt6357_vusb33_reg>;
 	status = "okay";
+
+	port {
+		usb_role_switch: endpoint {
+			remote-endpoint = <&typec_hs>;
+		};
+	};
 };
 
 &u2phy {
