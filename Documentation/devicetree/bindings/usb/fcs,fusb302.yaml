@@ -9,9 +9,17 @@ title: Fairchild FUSB302 Type-C Port controller
 maintainers:
   - Rob Herring <robh@kernel.org>
 
+description:
+  The Awinic AW35615 has the register map of the FUSB302, with a few
+  additions such as a VBUS discharge switch.
+
 properties:
   compatible:
-    const: fcs,fusb302
+    oneOf:
+      - const: fcs,fusb302
+      - items:
+          - const: awinic,aw35615
+          - const: fcs,fusb302
 
   reg:
     maxItems: 1
