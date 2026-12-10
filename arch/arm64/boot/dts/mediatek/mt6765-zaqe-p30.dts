@@ -33,6 +33,20 @@
 		stdout-path = "serial0:921600n8";
 	};
 
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&play_pause_pins>;
+
+		key-play-pause {
+			label = "Play/Pause";
+			gpios = <&pio 9 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_PLAYPAUSE>;
+			debounce-interval = <50>;
+			wakeup-source;
+		};
+	};
+
 	memory@40000000 {
 		device_type = "memory";
 		/* Filled in by the bootloader. */
@@ -281,6 +295,14 @@
 			pinmux = <PINMUX_GPIO45__FUNC_GPIO45>;
 			bias-disable;
 			output-high;
+		};
+	};
+
+	play_pause_pins: play-pause-0 {
+		key-pins {
+			pinmux = <PINMUX_GPIO9__FUNC_GPIO9>;
+			bias-pull-up;
+			input-enable;
 		};
 	};
 
