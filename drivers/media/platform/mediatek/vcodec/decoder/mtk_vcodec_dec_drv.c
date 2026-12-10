@@ -41,7 +41,15 @@ static int mtk_vcodec_get_hw_count(struct mtk_vcodec_dec_ctx *ctx, struct mtk_vc
 
 static bool mtk_vcodec_is_hw_active(struct mtk_vcodec_dec_dev *dev)
 {
+	u32 mask = dev->vdec_pdata->hw_active_mask;
 	u32 cg_status;
+
+	if (mask && dev->vdecsys_regmap) {
+		bool set = regmap_test_bits(dev->vdecsys_regmap,
+					    VDEC_HW_ACTIVE_ADDR, mask) > 0;
+
+		return dev->vdec_pdata->hw_active_high ? set : !set;
+	}
 
 	if (dev->vdecsys_regmap)
 		return !regmap_test_bits(dev->vdecsys_regmap, VDEC_HW_ACTIVE_ADDR,
@@ -349,7 +357,9 @@ static void mtk_vcodec_dec_get_chip_name(struct mtk_vcodec_dec_dev *vdec_dev)
 {
 	struct device *dev = &vdec_dev->plat_dev->dev;
 
-	if (of_device_is_compatible(dev->of_node, "mediatek,mt8173-vcodec-dec"))
+	if (of_device_is_compatible(dev->of_node, "mediatek,mt6765-vcodec-dec"))
+		vdec_dev->chip_name = MTK_VDEC_MT6765;
+	else if (of_device_is_compatible(dev->of_node, "mediatek,mt8173-vcodec-dec"))
 		vdec_dev->chip_name = MTK_VDEC_MT8173;
 	else if (of_device_is_compatible(dev->of_node, "mediatek,mt8183-vcodec-dec"))
 		vdec_dev->chip_name = MTK_VDEC_MT8183;
@@ -393,11 +403,20 @@ static int mtk_vcodec_probe(struct platform_device *pdev)
 	} else if (!of_property_read_u32(pdev->dev.of_node, "mediatek,scp",
 					 &rproc_phandle)) {
 		fw_type = SCP;
+	} else if (dev->vdec_pdata->no_firmware) {
+		fw_type = NO_FW;
 	} else {
 		dev_dbg(&pdev->dev, "Could not get vdec IPI device");
 		return -ENODEV;
 	}
 	dma_set_max_seg_size(&pdev->dev, UINT_MAX);
+
+	/* The firmware-less core takes 32-bit addresses in its registers. */
+	if (dev->vdec_pdata->no_firmware) {
+		ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
+		if (ret)
+			return ret;
+	}
 
 	dev->fw_handler = mtk_vcodec_fw_select(dev, fw_type, DECODER);
 	if (IS_ERR(dev->fw_handler))
@@ -550,6 +569,10 @@ err_dec_pm:
 }
 
 static const struct of_device_id mtk_vcodec_match[] = {
+	{
+		.compatible = "mediatek,mt6765-vcodec-dec",
+		.data = &mtk_vdec_6765_pdata,
+	},
 	{
 		.compatible = "mediatek,mt8173-vcodec-dec",
 		.data = &mtk_vdec_8173_pdata,

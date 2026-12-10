@@ -21,6 +21,7 @@
 
 enum mtk_vcodec_dec_chip_name {
 	MTK_VDEC_INVAL = 0,
+	MTK_VDEC_MT6765 = 6765,
 	MTK_VDEC_MT8173 = 8173,
 	MTK_VDEC_MT8183 = 8183,
 	MTK_VDEC_MT8186 = 8186,
@@ -126,6 +127,20 @@ struct mtk_vcodec_dec_pdata {
 
 	bool is_subdev_supported;
 	bool uses_stateless_api;
+
+	/*
+	 * Firmware-less platforms: the CPU drives the decoder core and the
+	 * capabilities come from here instead of from the firmware.
+	 */
+	bool no_firmware;
+	unsigned int nofw_capability;
+
+	/*
+	 * Bit(s) of VDEC_SYS register 0 that tell whether the core is
+	 * clocked; 0 selects the default (BIT(4), active low).
+	 */
+	u32 hw_active_mask;
+	bool hw_active_high;
 };
 
 /**
