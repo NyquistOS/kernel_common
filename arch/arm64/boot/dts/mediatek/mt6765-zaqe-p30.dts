@@ -68,6 +68,10 @@
 	};
 };
 
+&auxadc {
+	status = "okay";
+};
+
 &disp_pwm {
 	pinctrl-names = "default";
 	pinctrl-0 = <&disp_pwm_pins>;
