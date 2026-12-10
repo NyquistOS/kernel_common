@@ -4,12 +4,15 @@
  * Author: Zhiyong Tao <zhiyong.tao@mediatek.com>
  */
 
+#include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/iopoll.h>
@@ -34,6 +37,12 @@
 #define MT6577_AUXADC_POWER_READY_MS          1
 #define MT6577_AUXADC_SAMPLE_READY_US         25
 
+/* Fused calibration word: errors in LSBs, offset by 512 */
+#define MT6577_AUXADC_CALI_EN                 BIT(20)
+#define MT6577_AUXADC_CALI_GE                 GENMASK(19, 10)
+#define MT6577_AUXADC_CALI_OE                 GENMASK(9, 0)
+#define MT6577_AUXADC_CALI_ZERO               512
+
 struct mtk_auxadc_compatible {
 	bool sample_data_cali;
 	bool check_global_idle;
@@ -44,6 +53,8 @@ struct mt6577_auxadc_device {
 	struct clk *adc_clk;
 	struct mutex lock;
 	const struct mtk_auxadc_compatible *dev_comp;
+	s32 cali_ge;
+	s32 cali_oe;
 };
 
 static const struct mtk_auxadc_compatible mt8186_compat = {
@@ -91,9 +102,45 @@ static const struct iio_chan_spec mt6577_auxadc_iio_channels[] = {
 #define VOLTAGE_FULL_RANGE  1500	/* VA voltage */
 #define AUXADC_PRECISE      4096	/* 12 bits */
 
-static int mt_auxadc_get_cali_data(int rawdata, bool enable_cali)
+/*
+ * Correct a sample for the gain error (GE) and the offset error (OE) of the
+ * ADC: the converter reads OE + raw * (4096 + GE) / 4096.
+ */
+static int mt6577_auxadc_calibrate(struct mt6577_auxadc_device *adc_dev,
+				   int raw)
 {
-	return rawdata;
+	int val;
+
+	val = AUXADC_PRECISE * (raw - adc_dev->cali_oe) /
+	      (AUXADC_PRECISE + adc_dev->cali_ge);
+
+	return clamp(val, 0, MT6577_AUXADC_DAT_MASK);
+}
+
+static int mt6577_auxadc_get_calibration(struct device *dev,
+					 struct mt6577_auxadc_device *adc_dev)
+{
+	u32 val;
+	int ret;
+
+	ret = nvmem_cell_read_u32(dev, "calibration-data", &val);
+	if (ret == -ENOENT || ret == -EOPNOTSUPP)
+		return 0;
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to read calibration data\n");
+
+	if (!(val & MT6577_AUXADC_CALI_EN)) {
+		dev_warn(dev, "not calibrated, using raw samples\n");
+		return 0;
+	}
+
+	adc_dev->cali_ge = FIELD_GET(MT6577_AUXADC_CALI_GE, val) -
+			   MT6577_AUXADC_CALI_ZERO;
+	adc_dev->cali_oe = FIELD_GET(MT6577_AUXADC_CALI_OE, val) -
+			   MT6577_AUXADC_CALI_ZERO;
+
+	return 0;
 }
 
 static inline void mt6577_auxadc_mod_reg(void __iomem *reg,
@@ -199,7 +246,7 @@ static int mt6577_auxadc_read_raw(struct iio_dev *indio_dev,
 			return *val;
 		}
 		if (adc_dev->dev_comp->sample_data_cali)
-			*val = mt_auxadc_get_cali_data(*val, true);
+			*val = mt6577_auxadc_calibrate(adc_dev, *val);
 
 		/* Convert adc raw data to voltage: 0 - 1500 mV */
 		*val = *val * VOLTAGE_FULL_RANGE / AUXADC_PRECISE;
@@ -287,6 +334,12 @@ static int mt6577_auxadc_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, -EINVAL, "null clock rate\n");
 
 	adc_dev->dev_comp = device_get_match_data(&pdev->dev);
+
+	if (adc_dev->dev_comp->sample_data_cali) {
+		ret = mt6577_auxadc_get_calibration(&pdev->dev, adc_dev);
+		if (ret)
+			return ret;
+	}
 
 	mutex_init(&adc_dev->lock);
 
