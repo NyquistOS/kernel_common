@@ -56,6 +56,21 @@
 		pwms = <&disp_pwm 0 39385>;
 	};
 
+	/*
+	 * Charge settings of the stock firmware: battery_cv and
+	 * ac_charger_current of MediaTek's charger configuration, and the
+	 * precharge and termination currents its BQ25601 driver sets. The
+	 * stock firmware names neither the capacity nor the chemistry of the
+	 * cell: its fuel gauge tables are MediaTek's reference ones.
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		constant-charge-current-max-microamp = <2000000>;
+		constant-charge-voltage-max-microvolt = <4350000>;
+		precharge-current-microamp = <540000>;
+		charge-term-current-microamp = <180000>;
+	};
+
 	chosen {
 		stdout-path = "serial0:921600n8";
 	};
@@ -986,6 +1001,23 @@
 		mount-matrix = "1",  "0",  "0",
 			       "0", "-1",  "0",
 			       "0",  "0", "-1";
+	};
+
+	/*
+	 * The battery charger, without an interrupt line. The input voltage
+	 * limit (4.6 V) and the input current cap (1.5 A) are those of the
+	 * stock firmware. Its boost converter supplies VBUS in host mode.
+	 */
+	charger@6b {
+		compatible = "ti,bq25601";
+		reg = <0x6b>;
+		input-voltage-limit-microvolt = <4600000>;
+		input-current-limit-microamp = <1500000>;
+		monitored-battery = <&battery>;
+
+		usb_otg_vbus: usb-otg-vbus {
+			regulator-name = "usb_otg_vbus";
+		};
 	};
 };
 
