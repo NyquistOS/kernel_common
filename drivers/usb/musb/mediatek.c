@@ -13,6 +13,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/regulator/consumer.h>
 #include <linux/usb/role.h>
 #include <linux/usb/usb_phy_generic.h>
 #include "musb_core.h"
@@ -48,6 +49,7 @@ struct mtk_glue {
 	struct usb_phy *xceiv;
 	enum phy_mode phy_mode;
 	struct clk_bulk_data clks[MTK_MUSB_CLKS_NUM];
+	struct regulator *vusb33;
 	enum usb_role role;
 	struct usb_role_switch *role_sw;
 };
@@ -340,6 +342,7 @@ static int mtk_musb_exit(struct musb *musb)
 	phy_power_off(glue->phy);
 	phy_exit(glue->phy);
 	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
+	regulator_disable(glue->vusb33);
 
 	pm_runtime_put_sync(dev);
 	pm_runtime_disable(dev);
@@ -424,6 +427,11 @@ static int mtk_musb_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	glue->vusb33 = devm_regulator_get(dev, "vusb33");
+	if (IS_ERR(glue->vusb33))
+		return dev_err_probe(dev, PTR_ERR(glue->vusb33),
+				     "failed to get vusb33\n");
+
 	pdata->config = &mtk_musb_hdrc_config;
 	pdata->platform_ops = &mtk_musb_ops;
 	pdata->mode = usb_get_dr_mode(dev);
@@ -472,6 +480,12 @@ static int mtk_musb_probe(struct platform_device *pdev)
 	pm_runtime_enable(dev);
 	pm_runtime_get_sync(dev);
 
+	ret = regulator_enable(glue->vusb33);
+	if (ret) {
+		dev_err(dev, "failed to enable vusb33: %d\n", ret);
+		goto err_enable_vusb33;
+	}
+
 	ret = clk_bulk_prepare_enable(MTK_MUSB_CLKS_NUM, glue->clks);
 	if (ret)
 		goto err_enable_clk;
@@ -497,6 +511,8 @@ static int mtk_musb_probe(struct platform_device *pdev)
 err_device_register:
 	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
 err_enable_clk:
+	regulator_disable(glue->vusb33);
+err_enable_vusb33:
 	pm_runtime_put_sync(dev);
 	pm_runtime_disable(dev);
 err_unregister_usb_phy:
