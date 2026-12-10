@@ -58,7 +58,13 @@ properties:
   "#io-channel-cells":
     const: 1
 
-additionalProperties: false
+  nvmem-cells:
+    items:
+      - description: Gain and offset errors of the ADC, fused at production
+
+  nvmem-cell-names:
+    items:
+      - const: calibration-data
 
 required:
   - compatible
@@ -66,6 +72,20 @@ required:
   - clocks
   - clock-names
   - "#io-channel-cells"
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          not:
+            contains:
+              const: mediatek,mt6765-auxadc
+    then:
+      properties:
+        nvmem-cells: false
+        nvmem-cell-names: false
+
+additionalProperties: false
 
 examples:
   - |
