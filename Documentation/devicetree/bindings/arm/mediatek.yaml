@@ -56,6 +56,7 @@ properties:
       - items:
           - enum:
               - mediatek,mt6765-evb
+              - zaqe,p30
           - const: mediatek,mt6765
       - items:
           - enum:
