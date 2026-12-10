@@ -211,6 +211,15 @@ config COMMON_CLK_MT6765_MFGSYS
        help
          This driver supports MediaTek MT6765 mfgsys clocks.
 
+config COMMON_CLK_MT6765_MCUSYS
+       tristate "Clock driver for MediaTek MT6765 mcusys"
+       depends on COMMON_CLK_MT6765
+       help
+         This driver supports MediaTek MT6765 mcusys clocks: the clock
+         source selection of the two CPU clusters and of the CCI bus in
+         MCUCFG. The CPU frequency and CCI devfreq drivers use them to
+         move a cluster to a stable clock while its PLL is relocked.
+
 config COMMON_CLK_MT6765_MIPI0ASYS
        tristate "Clock driver for MediaTek MT6765 mipi0asys"
        depends on COMMON_CLK_MT6765
