@@ -41,6 +41,10 @@ struct rotary_encoder {
 	bool rollover;
 	enum rotary_encoder_encoding encoding;
 
+	bool report_keys;
+	u32 code_cw;
+	u32 code_ccw;
+
 	unsigned int pos;
 
 	struct gpio_descs *gpios;
@@ -73,7 +77,14 @@ static unsigned int rotary_encoder_get_state(struct rotary_encoder *encoder)
 
 static void rotary_encoder_report_event(struct rotary_encoder *encoder)
 {
-	if (encoder->relative_axis) {
+	if (encoder->report_keys) {
+		unsigned int code = encoder->dir < 0 ?
+				    encoder->code_ccw : encoder->code_cw;
+
+		input_report_key(encoder->input, code, 1);
+		input_sync(encoder->input);
+		input_report_key(encoder->input, code, 0);
+	} else if (encoder->relative_axis) {
 		input_report_rel(encoder->input,
 				 encoder->axis, encoder->dir);
 	} else {
@@ -228,6 +239,18 @@ static int rotary_encoder_probe(struct platform_device *pdev)
 	encoder->relative_axis =
 		device_property_read_bool(dev, "rotary-encoder,relative-axis");
 
+	if (device_property_present(dev, "linux,code-cw")) {
+		err = device_property_read_u32(dev, "linux,code-cw",
+					       &encoder->code_cw);
+		if (!err)
+			err = device_property_read_u32(dev, "linux,code-ccw",
+						       &encoder->code_ccw);
+		if (err)
+			return dev_err_probe(dev, err, "invalid key codes\n");
+
+		encoder->report_keys = true;
+	}
+
 	encoder->gpios = devm_gpiod_get_array(dev, NULL, GPIOD_IN);
 	if (IS_ERR(encoder->gpios))
 		return dev_err_probe(dev, PTR_ERR(encoder->gpios), "unable to get gpios\n");
@@ -245,11 +268,15 @@ static int rotary_encoder_probe(struct platform_device *pdev)
 	input->name = pdev->name;
 	input->id.bustype = BUS_HOST;
 
-	if (encoder->relative_axis)
+	if (encoder->report_keys) {
+		input_set_capability(input, EV_KEY, encoder->code_cw);
+		input_set_capability(input, EV_KEY, encoder->code_ccw);
+	} else if (encoder->relative_axis) {
 		input_set_capability(input, EV_REL, encoder->axis);
-	else
+	} else {
 		input_set_abs_params(input,
 				     encoder->axis, 0, encoder->steps, 0, 1);
+	}
 
 	switch (steps_per_period >> (encoder->gpios->ndescs - 2)) {
 	case 4:
