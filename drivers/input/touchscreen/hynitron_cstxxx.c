@@ -168,19 +168,22 @@ static int cst3xx_firmware_info(struct i2c_client *client)
 	 * Read register for check-code to determine if device detected
 	 * correctly.
 	 */
-	err = cst3xx_i2c_read_register(client, CST3XX_FIRMWARE_CHK_CODE_REG,
-				       buf, 4);
-	if (err)
-		return err;
+	if (ts_data->chip->ic_chkcode) {
+		err = cst3xx_i2c_read_register(client,
+					       CST3XX_FIRMWARE_CHK_CODE_REG,
+					       buf, 4);
+		if (err)
+			return err;
 
-	tmp = get_unaligned_le32(buf);
-	if ((tmp & 0xffff0000) != ts_data->chip->ic_chkcode) {
-		dev_err(&client->dev, "%s ic mismatch, chkcode is %u\n",
-			__func__, tmp);
-		return -ENODEV;
+		tmp = get_unaligned_le32(buf);
+		if ((tmp & 0xffff0000) != ts_data->chip->ic_chkcode) {
+			dev_err(&client->dev, "%s ic mismatch, chkcode is %u\n",
+				__func__, tmp);
+			return -ENODEV;
+		}
+
+		usleep_range(10000, 11000);
 	}
-
-	usleep_range(10000, 11000);
 
 	/* Read firmware version and test if firmware missing. */
 	err = cst3xx_i2c_read_register(client, CST3XX_FIRMWARE_VERSION_REG,
@@ -449,9 +452,11 @@ static int hyn_probe(struct i2c_client *client)
 
 	hyn_reset_proc(client, 60);
 
-	err = ts_data->chip->bootloader_enter(client);
-	if (err < 0)
-		return err;
+	if (ts_data->chip->bootloader_enter) {
+		err = ts_data->chip->bootloader_enter(client);
+		if (err < 0)
+			return err;
+	}
 
 	err = ts_data->chip->init_input(client);
 	if (err < 0)
@@ -482,6 +487,14 @@ static const struct hynitron_ts_chip_data cst3xx_data = {
 	.report_touch		= &cst3xx_touch_report,
 };
 
+/* The CST328 takes neither the program mode check nor the check code. */
+static const struct hynitron_ts_chip_data cst328_data = {
+	.max_touch_num		= 5,
+	.firmware_info		= &cst3xx_firmware_info,
+	.init_input		= &cst3xx_input_dev_int,
+	.report_touch		= &cst3xx_touch_report,
+};
+
 static const struct i2c_device_id hyn_tpd_id[] = {
 	{ .name = "hynitron_ts" },
 	{ /* sentinel */ },
@@ -489,6 +502,7 @@ static const struct i2c_device_id hyn_tpd_id[] = {
 MODULE_DEVICE_TABLE(i2c, hyn_tpd_id);
 
 static const struct of_device_id hyn_dt_match[] = {
+	{ .compatible = "hynitron,cst328", .data = &cst328_data },
 	{ .compatible = "hynitron,cst340", .data = &cst3xx_data },
 	{ /* sentinel */ },
 };
