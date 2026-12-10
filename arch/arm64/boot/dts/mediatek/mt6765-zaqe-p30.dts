@@ -77,7 +77,8 @@
 	interrupt-parent = <&pio>;
 	interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
 	interrupt-controller;
-	#interrupt-cells = <2>;};
+	#interrupt-cells = <2>;
+};
 
 /*
  * Supplies without a consumer described here that must stay on: the
