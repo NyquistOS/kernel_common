@@ -887,6 +887,7 @@ static struct platform_driver clk_mt6765_drv = {
 	.driver = {
 		.name = "clk-mt6765",
 		.of_match_table = of_match_clk_mt6765,
+		.sync_state = clk_sync_state,
 	},
 };
 
