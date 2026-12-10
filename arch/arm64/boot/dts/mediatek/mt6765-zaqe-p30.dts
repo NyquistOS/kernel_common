@@ -22,6 +22,12 @@
 		serial0 = &uart0;
 	};
 
+	/* LCD backlight, dimmed by the display PWM at the stock 25.4 kHz. */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&disp_pwm 0 39385>;
+	};
+
 	chosen {
 		stdout-path = "serial0:921600n8";
 	};
@@ -31,6 +37,49 @@
 		/* Filled in by the bootloader. */
 		reg = <0 0x40000000 0 0>;
 	};
+};
+
+&disp_pwm {
+	pinctrl-names = "default";
+	pinctrl-0 = <&disp_pwm_pins>;
+	status = "okay";
+};
+
+&dsi0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	/*
+	 * The panel takes its supplies from the always-on 2.8 V and 1.8 V
+	 * I/O rails: the stock firmware switches no supply for it.
+	 */
+	panel@0 {
+		compatible = "zaqe,p30-panel", "ilitek,ili9806e";
+		reg = <0>;
+		vdd-supply = <&mt6357_vio28_reg>;
+		vccio-supply = <&mt6357_vio18_reg>;
+		reset-gpios = <&pio 45 GPIO_ACTIVE_LOW>;
+		backlight = <&backlight>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_pins>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi_out>;
+			};
+		};
+	};
+
+	port {
+		dsi_out: endpoint {
+			remote-endpoint = <&panel_in>;
+		};
+	};
+};
+
+&mipi_tx0 {
+	status = "okay";
 };
 
 &mmc0 {
@@ -102,6 +151,13 @@
 };
 
 &pio {
+	disp_pwm_pins: disp-pwm-0 {
+		pwm-pins {
+			pinmux = <PINMUX_GPIO43__FUNC_DISP_PWM>;
+			bias-disable;
+		};
+	};
+
 	mmc0_pins: mmc0-0 {
 		cmd-dat-pins {
 			pinmux = <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
@@ -192,6 +248,14 @@
 			input-enable;
 			input-schmitt-enable;
 			mediatek,pull-down-adv = <2>;
+		};
+	};
+
+	panel_pins: panel-0 {
+		reset-pins {
+			pinmux = <PINMUX_GPIO45__FUNC_GPIO45>;
+			bias-disable;
+			output-high;
 		};
 	};
 
