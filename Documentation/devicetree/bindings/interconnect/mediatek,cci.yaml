@@ -12,13 +12,15 @@ maintainers:
 
 description: |
   MediaTek Cache Coherent Interconnect (CCI) is a hardware engine used by
-  MT8183 and MT8186 SoCs to scale the frequency and adjust the voltage in
-  hardware. It can also optimize the voltage to reduce the power consumption.
+  MT6765, MT8183 and MT8186 SoCs to scale the frequency and adjust the
+  voltage in hardware. It can also optimize the voltage to reduce the power
+  consumption.
 
 properties:
   compatible:
     oneOf:
       - enum:
+          - mediatek,mt6765-cci
           - mediatek,mt8183-cci
           - mediatek,mt8186-cci
       - items:
@@ -39,6 +41,16 @@ properties:
     items:
       - const: cci
       - const: intermediate
+
+  nvmem-cells:
+    items:
+      - description:
+          Speed bin of the SoC, as a bitmask that selects the operating
+          points by their opp-supported-hw property.
+
+  nvmem-cell-names:
+    items:
+      - const: speed-bin
 
   operating-points-v2: true
   opp-table:
