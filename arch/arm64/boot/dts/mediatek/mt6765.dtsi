@@ -467,6 +467,20 @@
 			status = "disabled";
 		};
 
+		thermal: thermal-sensor@1100b000 {
+			compatible = "mediatek,mt6765-thermal";
+			reg = <0 0x1100b000 0 0xc00>;
+			interrupts = <GIC_SPI 78 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&infracfg CLK_IFR_THERM>,
+				 <&infracfg CLK_IFR_AUXADC>;
+			clock-names = "therm", "auxadc";
+			mediatek,auxadc = <&auxadc>;
+			mediatek,apmixedsys = <&apmixedsys>;
+			nvmem-cells = <&thermal_calibration>;
+			nvmem-cell-names = "calibration-data";
+			#thermal-sensor-cells = <1>;
+		};
+
 		i2c6: i2c@1100d000 {
 			compatible = "mediatek,mt6765-i2c",
 				     "mediatek,mt8192-i2c";
@@ -580,6 +594,10 @@
 			reg = <0 0x11c50000 0 0x1000>;
 			#address-cells = <1>;
 			#size-cells = <1>;
+
+			thermal_calibration: calib@180 {
+				reg = <0x180 0xc>;
+			};
 
 			mipi_tx_calibration: calib@190 {
 				reg = <0x190 0xc>;
@@ -804,6 +822,22 @@
 			clock-names = "apb", "smi";
 			mediatek,smi = <&smi_common>;
 			power-domains = <&spm MT6765_POWER_DOMAIN_CAM>;
+		};
+	};
+
+	thermal-zones {
+		cpu-thermal {
+			polling-delay-passive = <100>;
+			polling-delay = <500>;
+			thermal-sensors = <&thermal 0>;
+
+			trips {
+				cpu_crit: cpu-crit {
+					temperature = <117000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
 		};
 	};
 };
