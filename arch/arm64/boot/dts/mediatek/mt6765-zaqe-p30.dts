@@ -1067,6 +1067,7 @@
 	debounce-delay-ms = <32>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&keypad_pins>;
+	wakeup-source;
 	status = "okay";
 };
 
