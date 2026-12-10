@@ -363,6 +363,13 @@ static const char * const camtm_parents[] = {
 #define INVALID_UPDATE_SHIFT -1
 #define INVALID_MUX_GATE -1
 
+/*
+ * CRITICAL CLOCK:
+ * axi_sel and mem_sel are the main bus and DRAM clocks.
+ * sspm_sel and spm_sel clock the always-on co-processors.
+ * dxcc_sel clocks the crypto engine of the secure world.
+ * ulposc_sel clocks the SPI bus of the PMIC wrapper.
+ */
 static const struct mtk_mux top_muxes[] = {
 	/* CLK_CFG_0 */
 	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_AXI_SEL, "axi_sel", axi_parents,
@@ -432,18 +439,21 @@ static const struct mtk_mux top_muxes[] = {
 			disp_pwm_parents, CLK_CFG_4, CLK_CFG_4_SET,
 			CLK_CFG_4_CLR, 24, 2, 31, CLK_CFG_UPDATE, 19),
 	/* CLK_CFG_5 */
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_SSPM_SEL, "sspm_sel", sspm_parents,
-			CLK_CFG_5, CLK_CFG_5_SET, CLK_CFG_5_CLR, 0, 2, 7,
-			CLK_CFG_UPDATE, 20),
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_DXCC_SEL, "dxcc_sel", dxcc_parents,
-			CLK_CFG_5, CLK_CFG_5_SET, CLK_CFG_5_CLR, 8, 2, 15,
-			CLK_CFG_UPDATE, 21),
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_SSPM_SEL, "sspm_sel",
+				   sspm_parents, CLK_CFG_5, CLK_CFG_5_SET,
+				   CLK_CFG_5_CLR, 0, 2, 7, CLK_CFG_UPDATE, 20,
+				   CLK_IS_CRITICAL | CLK_SET_RATE_PARENT),
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_DXCC_SEL, "dxcc_sel",
+				   dxcc_parents, CLK_CFG_5, CLK_CFG_5_SET,
+				   CLK_CFG_5_CLR, 8, 2, 15, CLK_CFG_UPDATE, 21,
+				   CLK_IS_CRITICAL | CLK_SET_RATE_PARENT),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_USB_TOP_SEL, "usb_top_sel",
 			usb_top_parents, CLK_CFG_5, CLK_CFG_5_SET,
 			CLK_CFG_5_CLR, 16, 1, 23, CLK_CFG_UPDATE, 22),
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_SPM_SEL, "spm_sel", spm_parents, CLK_CFG_5,
-			CLK_CFG_5_SET, CLK_CFG_5_CLR, 24, 1, 31,
-			CLK_CFG_UPDATE, 23),
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_SPM_SEL, "spm_sel",
+				   spm_parents, CLK_CFG_5, CLK_CFG_5_SET,
+				   CLK_CFG_5_CLR, 24, 1, 31, CLK_CFG_UPDATE, 23,
+				   CLK_IS_CRITICAL | CLK_SET_RATE_PARENT),
 	/* CLK_CFG_6 */
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_I2C_SEL, "i2c_sel", i2c_parents, CLK_CFG_6,
 			CLK_CFG_6_SET, CLK_CFG_6_CLR, 0, 3, 7, CLK_CFG_UPDATE,
@@ -546,8 +556,16 @@ static const struct mtk_gate_regs ifr5_cg_regs = {
 #define GATE_IFR2(_id, _name, _parent, _shift)				\
 	GATE_MTK(_id, _name, _parent, &ifr2_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
 
+#define GATE_IFR2_FLAGS(_id, _name, _parent, _shift, _flags)		\
+	GATE_MTK_FLAGS(_id, _name, _parent, &ifr2_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_setclr, _flags)
+
 #define GATE_IFR3(_id, _name, _parent, _shift)				\
 	GATE_MTK(_id, _name, _parent, &ifr3_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
+
+#define GATE_IFR3_FLAGS(_id, _name, _parent, _shift, _flags)		\
+	GATE_MTK_FLAGS(_id, _name, _parent, &ifr3_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_setclr, _flags)
 
 #define GATE_IFR4(_id, _name, _parent, _shift)				\
 	GATE_MTK(_id, _name, _parent, &ifr4_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
@@ -559,7 +577,9 @@ static const struct mtk_gate ifr_clks[] = {
 	/* INFRA_TOPAXI */
 	/* INFRA PERI */
 	/* INFRA mode 0 */
-	GATE_IFR2(CLK_IFR_PMIC_AP, "ifr_pmic_ap", "axi_ck", 1),
+	/* The PMIC wrapper is shared with the SPM and SSPM firmware. */
+	GATE_IFR2_FLAGS(CLK_IFR_PMIC_AP, "ifr_pmic_ap", "axi_ck", 1,
+			CLK_IS_CRITICAL),
 	GATE_IFR2(CLK_IFR_ICUSB, "ifr_icusb", "axi_ck", 8),
 	GATE_IFR2(CLK_IFR_GCE, "ifr_gce", "axi_ck", 9),
 	GATE_IFR2(CLK_IFR_THERM, "ifr_therm", "axi_ck", 10),
@@ -589,7 +609,9 @@ static const struct mtk_gate ifr_clks[] = {
 	GATE_IFR3(CLK_IFR_CCIF1_MD, "ifr_ccif1_md", "axi_ck", 13),
 	GATE_IFR3(CLK_IFR_AUXADC_MD, "ifr_auxadc_md", "f_f26m_ck", 14),
 	GATE_IFR3(CLK_IFR_AP_DMA, "ifr_ap_dma", "axi_ck", 18),
-	GATE_IFR3(CLK_IFR_DEVICE_APC, "ifr_dapc", "axi_ck", 20),
+	/* The device access permission controller is set up by the secure world. */
+	GATE_IFR3_FLAGS(CLK_IFR_DEVICE_APC, "ifr_dapc", "axi_ck", 20,
+			CLK_IS_CRITICAL),
 	GATE_IFR3(CLK_IFR_CCIF_AP, "ifr_ccif_ap", "axi_ck", 23),
 	GATE_IFR3(CLK_IFR_AUDIO, "ifr_audio", "axi_ck", 25),
 	GATE_IFR3(CLK_IFR_CCIF_MD, "ifr_ccif_md", "axi_ck", 26),
