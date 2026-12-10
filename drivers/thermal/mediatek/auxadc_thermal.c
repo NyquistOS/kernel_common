@@ -168,6 +168,31 @@
 #define CALIB_BUF1_O_SLOPE_SIGN_V3(x)	(((x) >> 19) & 0x1)
 #define CALIB_BUF1_ID_V3(x)		(((x) >> 20) & 0x1)
 
+/*
+ * Layout of the fuses providing the calibration data
+ * These macros can be used for MT6765. The fields are those of the MT8173
+ * layout, plus ADC_OE, but the first two words are swapped.
+ */
+#define CALIB_BUF0_ADC_GE_V4(x)		(((x) >> 22) & 0x3ff)
+#define CALIB_BUF0_ADC_OE_V4(x)		(((x) >> 12) & 0x3ff)
+#define CALIB_BUF0_ID_V4(x)		(((x) >> 9) & 0x1)
+#define CALIB_BUF0_VTS_TS3_V4(x)	(((x) >> 0) & 0x1ff)
+#define CALIB_BUF1_O_SLOPE_V4(x)	(((x) >> 26) & 0x3f)
+#define CALIB_BUF1_VTS_TS1_V4(x)	(((x) >> 17) & 0x1ff)
+#define CALIB_BUF1_VTS_TS2_V4(x)	(((x) >> 8) & 0x1ff)
+#define CALIB_BUF1_O_SLOPE_SIGN_V4(x)	(((x) >> 7) & 0x1)
+#define CALIB_BUF1_DEGC_CALI_V4(x)	(((x) >> 1) & 0x3f)
+#define CALIB_BUF1_VALID_V4		BIT(0)
+#define CALIB_BUF2_VTS_TS4_V4(x)	(((x) >> 23) & 0x1ff)
+#define CALIB_BUF2_VTS_TS5_V4(x)	(((x) >> 5) & 0x1ff)
+
+/* Ranges of the fused values the MT6765 is trimmed to */
+#define MT6765_ADC_GE_OE_MIN		265
+#define MT6765_ADC_GE_OE_MAX		758
+#define MT6765_VTS_MAX			484
+#define MT6765_DEGC_CALI_MIN		1
+#define MT6765_DEGC_CALI_MAX		63
+
 enum {
 	VTS1,
 	VTS2,
@@ -182,6 +207,7 @@ enum mtk_thermal_version {
 	MTK_THERMAL_V1 = 1,
 	MTK_THERMAL_V2,
 	MTK_THERMAL_V3,
+	MTK_THERMAL_V4,
 };
 
 /* MT2701 thermal sensors */
@@ -296,6 +322,31 @@ enum mtk_thermal_version {
 #define MT8365_TS2 1
 #define MT8365_TS3 2
 
+/* MT6765 thermal sensors */
+#define MT6765_TS1	0
+#define MT6765_TS2	1
+#define MT6765_TS3	2
+#define MT6765_TS4	3
+#define MT6765_TS5	4
+
+/* AUXADC channel 11 is used for the temperature sensors */
+#define MT6765_TEMP_AUXADC_CHANNEL	11
+
+/* The total number of temperature sensors in the MT6765 */
+#define MT6765_NUM_SENSORS	5
+
+/* The number of banks in the MT6765 */
+#define MT6765_NUM_ZONES	1
+
+/* The number of sensing points per bank */
+#define MT6765_NUM_SENSORS_PER_ZONE	5
+
+/* The number of controller in the MT6765 */
+#define MT6765_NUM_CONTROLLER	2
+
+/* The calibration coefficient of sensor, in tenths */
+#define MT6765_CALIBRATION	1534
+
 struct mtk_thermal;
 
 struct thermal_bank_cfg {
@@ -369,6 +420,27 @@ static const int mt8183_tc_offset[MT8183_NUM_CONTROLLER] = {0x0, 0x100};
 
 static const int mt8183_vts_index[MT8183_NUM_SENSORS] = {
 	VTS1, VTS2, VTS3, VTS4, VTS5, VTSABB
+};
+
+/* MT6765 thermal sensor data */
+static const int mt6765_bank_data[MT6765_NUM_SENSORS] = {
+	MT6765_TS1, MT6765_TS2, MT6765_TS3, MT6765_TS4, MT6765_TS5
+};
+
+static const int mt6765_msr[MT6765_NUM_SENSORS_PER_ZONE] = {
+	TEMP_MSR0, TEMP_MSR1, TEMP_MSR2, TEMP_MSR0_1, TEMP_MSR1_1
+};
+
+static const int mt6765_adcpnp[MT6765_NUM_SENSORS_PER_ZONE] = {
+	TEMP_ADCPNP0, TEMP_ADCPNP1, TEMP_ADCPNP2,
+	TEMP_ADCPNP0_1, TEMP_ADCPNP1_1
+};
+
+static const int mt6765_mux_values[MT6765_NUM_SENSORS] = { 0, 1, 2, 3, 4 };
+static const int mt6765_tc_offset[MT6765_NUM_CONTROLLER] = { 0x0, 0x100 };
+
+static const int mt6765_vts_index[MT6765_NUM_SENSORS] = {
+	VTS1, VTS2, VTS3, VTS4, VTS5
 };
 
 /* MT8173 thermal sensor data */
@@ -669,6 +741,34 @@ static const struct mtk_thermal_data mt8183_thermal_data = {
 };
 
 /*
+ * The MT6765 has five sensors on two controllers: TS1-TS3 on the first and
+ * TS4-TS5 on the second. As on the MT8183 they are read as one bank.
+ */
+static const struct mtk_thermal_data mt6765_thermal_data = {
+	.auxadc_channel = MT6765_TEMP_AUXADC_CHANNEL,
+	.num_banks = MT6765_NUM_ZONES,
+	.num_sensors = MT6765_NUM_SENSORS,
+	.vts_index = mt6765_vts_index,
+	.cali_val = MT6765_CALIBRATION,
+	.num_controller = MT6765_NUM_CONTROLLER,
+	.controller_offset = mt6765_tc_offset,
+	.need_switch_bank = false,
+	.bank_data = {
+		{
+			.num_sensors = MT6765_NUM_SENSORS,
+			.sensors = mt6765_bank_data,
+		},
+	},
+	.msr = mt6765_msr,
+	.adcpnp = mt6765_adcpnp,
+	.sensor_mux_values = mt6765_mux_values,
+	.version = MTK_THERMAL_V4,
+	.apmixed_buffer_ctl_reg = APMIXED_SYS_TS_CON0,
+	.apmixed_buffer_ctl_mask = (u32)~GENMASK(29, 28),
+	.apmixed_buffer_ctl_set = 0,
+};
+
+/*
  * MT7986 uses AUXADC Channel 11 for raw data access.
  */
 static const struct mtk_thermal_data mt7986_thermal_data = {
@@ -768,6 +868,28 @@ static int raw_to_mcelsius_v3(struct mtk_thermal *mt, int sensno, s32 raw)
 	tmp *= raw - mt->vts[sensno] - 2900;
 
 	return mt->degc_cali * 500 - tmp;
+}
+
+/*
+ * As raw_to_mcelsius_v1(), but with the ADC gain error taken relative to its
+ * mid-scale code of 512 and the offset error applied, as the MT6765 fuses
+ * expect. Intermediate values are in tenths of a degree.
+ */
+static int raw_to_mcelsius_v4(struct mtk_thermal *mt, int sensno, s32 raw)
+{
+	s32 gain, oe, x_roomt, tmp;
+
+	raw &= 0xfff;
+	gain = 10000 + (((mt->adc_ge - 512) * 10000) >> 12);
+	oe = mt->adc_oe - 512;
+	x_roomt = ((((mt->vts[sensno] + 3350 - oe) * 10000) >> 12) * 10000) /
+		  gain;
+
+	tmp = (((((raw - oe) * 10000) >> 12) * 10000) / gain) - x_roomt;
+	tmp = tmp * 15 / 18;
+	tmp = tmp * 1000 / (mt->conf->cali_val + mt->o_slope * 10);
+
+	return (mt->degc_cali * 5 - tmp) * 100;
 }
 
 /**
@@ -930,7 +1052,8 @@ static void mtk_thermal_init_bank(struct mtk_thermal *mt, int num,
 	writel(auxadc_phys_base + AUXADC_CON1_CLR_V,
 	       controller_base + TEMP_ADCMUXADDR);
 
-	if (mt->conf->version == MTK_THERMAL_V1) {
+	if (mt->conf->version == MTK_THERMAL_V1 ||
+	    mt->conf->version == MTK_THERMAL_V4) {
 		/* AHB address for pnp sensor mux selection */
 		writel(apmixed_phys_base + APMIXED_SYS_TS_CON1,
 		       controller_base + TEMP_PNPMUXADDR);
@@ -1083,6 +1206,45 @@ static void mtk_thermal_set_default_calibration(struct mtk_thermal *mt)
 	mt->o_slope_sign = 0;
 }
 
+static int mtk_thermal_extract_efuse_v4(struct mtk_thermal *mt, u32 *buf)
+{
+	int i;
+
+	if (!(buf[1] & CALIB_BUF1_VALID_V4))
+		return -EINVAL;
+
+	mt->adc_ge = CALIB_BUF0_ADC_GE_V4(buf[0]);
+	mt->adc_oe = CALIB_BUF0_ADC_OE_V4(buf[0]);
+	mt->vts[VTS1] = CALIB_BUF1_VTS_TS1_V4(buf[1]);
+	mt->vts[VTS2] = CALIB_BUF1_VTS_TS2_V4(buf[1]);
+	mt->vts[VTS3] = CALIB_BUF0_VTS_TS3_V4(buf[0]);
+	mt->vts[VTS4] = CALIB_BUF2_VTS_TS4_V4(buf[2]);
+	mt->vts[VTS5] = CALIB_BUF2_VTS_TS5_V4(buf[2]);
+	mt->degc_cali = CALIB_BUF1_DEGC_CALI_V4(buf[1]);
+
+	/* The slope is only fused on parts with the ID bit set */
+	if (CALIB_BUF0_ID_V4(buf[0]) == 0)
+		mt->o_slope = 0;
+	else if (CALIB_BUF1_O_SLOPE_SIGN_V4(buf[1]))
+		mt->o_slope = -CALIB_BUF1_O_SLOPE_V4(buf[1]);
+	else
+		mt->o_slope = CALIB_BUF1_O_SLOPE_V4(buf[1]);
+
+	if (mt->adc_ge < MT6765_ADC_GE_OE_MIN ||
+	    mt->adc_ge > MT6765_ADC_GE_OE_MAX ||
+	    mt->adc_oe < MT6765_ADC_GE_OE_MIN ||
+	    mt->adc_oe > MT6765_ADC_GE_OE_MAX ||
+	    mt->degc_cali < MT6765_DEGC_CALI_MIN ||
+	    mt->degc_cali > MT6765_DEGC_CALI_MAX)
+		return -ERANGE;
+
+	for (i = VTS1; i <= VTS5; i++)
+		if (mt->vts[i] > MT6765_VTS_MAX)
+			return -ERANGE;
+
+	return 0;
+}
+
 static int mtk_thermal_get_calibration_data(struct device *dev,
 					    struct mtk_thermal *mt)
 {
@@ -1124,13 +1286,18 @@ static int mtk_thermal_get_calibration_data(struct device *dev,
 	case MTK_THERMAL_V3:
 		ret = mtk_thermal_extract_efuse_v3(mt, buf);
 		break;
+	case MTK_THERMAL_V4:
+		ret = mtk_thermal_extract_efuse_v4(mt, buf);
+		break;
 	default:
 		ret = -EINVAL;
 		break;
 	}
 
 	if (ret) {
-		dev_warn(dev, "Device not calibrated, using default calibration values\n");
+		dev_warn(dev, "%s, using default calibration values\n",
+			 ret == -ERANGE ? "Calibration data out of range" :
+					  "Device not calibrated");
 		mtk_thermal_set_default_calibration(mt);
 		ret = 0;
 	}
@@ -1169,6 +1336,10 @@ static const struct of_device_id mtk_thermal_of_match[] = {
 	{
 		.compatible = "mediatek,mt8365-thermal",
 		.data = (void *)&mt8365_thermal_data,
+	},
+	{
+		.compatible = "mediatek,mt6765-thermal",
+		.data = (void *)&mt6765_thermal_data,
 	}, {
 	},
 };
@@ -1279,15 +1450,18 @@ static int mtk_thermal_probe(struct platform_device *pdev)
 
 	mtk_thermal_turn_on_buffer(mt, apmixed_base);
 
-	if (mt->conf->version != MTK_THERMAL_V1)
+	if (mt->conf->version == MTK_THERMAL_V2 ||
+	    mt->conf->version == MTK_THERMAL_V3)
 		mtk_thermal_release_periodic_ts(mt, auxadc_base);
 
 	if (mt->conf->version == MTK_THERMAL_V1)
 		mt->raw_to_mcelsius = raw_to_mcelsius_v1;
 	else if (mt->conf->version == MTK_THERMAL_V2)
 		mt->raw_to_mcelsius = raw_to_mcelsius_v2;
-	else
+	else if (mt->conf->version == MTK_THERMAL_V3)
 		mt->raw_to_mcelsius = raw_to_mcelsius_v3;
+	else
+		mt->raw_to_mcelsius = raw_to_mcelsius_v4;
 
 	for (ctrl_id = 0; ctrl_id < mt->conf->num_controller ; ctrl_id++)
 		for (i = 0; i < mt->conf->num_banks; i++)
