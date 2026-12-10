@@ -259,7 +259,7 @@
 			compatible = "mediatek,mt6357-rtc";
 		};
 
-		keys {
+		mt6357keys: keys {
 			compatible = "mediatek,mt6357-keys";
 
 			key-power {
