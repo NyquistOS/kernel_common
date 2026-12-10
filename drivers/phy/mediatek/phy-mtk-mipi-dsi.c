@@ -64,7 +64,7 @@ static const struct phy_ops mtk_mipi_tx_ops = {
 	.owner = THIS_MODULE,
 };
 
-static void mtk_mipi_tx_get_calibration_datal(struct mtk_mipi_tx *mipi_tx)
+static int mtk_mipi_tx_get_calibration_datal(struct mtk_mipi_tx *mipi_tx)
 {
 	struct nvmem_cell *cell;
 	size_t len;
@@ -72,21 +72,23 @@ static void mtk_mipi_tx_get_calibration_datal(struct mtk_mipi_tx *mipi_tx)
 
 	cell = nvmem_cell_get(mipi_tx->dev, "calibration-data");
 	if (IS_ERR(cell)) {
+		if (PTR_ERR(cell) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
 		dev_info(mipi_tx->dev, "can't get nvmem_cell_get, ignore it\n");
-		return;
+		return 0;
 	}
 	buf = (u32 *)nvmem_cell_read(cell, &len);
 	nvmem_cell_put(cell);
 
 	if (IS_ERR(buf)) {
 		dev_info(mipi_tx->dev, "can't get data, ignore it\n");
-		return;
+		return 0;
 	}
 
 	if (len < 3 * sizeof(u32)) {
 		dev_info(mipi_tx->dev, "invalid calibration data\n");
 		kfree(buf);
-		return;
+		return 0;
 	}
 
 	mipi_tx->rt_code[0] = ((buf[0] >> 6 & 0x1f) << 5) |
@@ -100,6 +102,8 @@ static void mtk_mipi_tx_get_calibration_datal(struct mtk_mipi_tx *mipi_tx)
 	mipi_tx->rt_code[4] = ((buf[2] >> 27 & 0x1f) << 5) |
 			       (buf[1] >> 2 & 0x1f);
 	kfree(buf);
+
+	return 0;
 }
 
 static int mtk_mipi_tx_probe(struct platform_device *pdev)
@@ -120,6 +124,8 @@ static int mtk_mipi_tx_probe(struct platform_device *pdev)
 	mipi_tx = devm_kzalloc(dev, sizeof(*mipi_tx), GFP_KERNEL);
 	if (!mipi_tx)
 		return -ENOMEM;
+
+	mipi_tx->dev = dev;
 
 	mipi_tx->driver_data = of_device_get_match_data(dev);
 	if (!mipi_tx->driver_data)
@@ -148,6 +154,10 @@ static int mtk_mipi_tx_probe(struct platform_device *pdev)
 						  6000);
 	}
 
+	ret = mtk_mipi_tx_get_calibration_datal(mipi_tx);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to get calibration data\n");
+
 	ref_clk_name = __clk_get_name(ref_clk);
 
 	ret = of_property_read_string(dev->of_node, "clock-output-names",
@@ -171,10 +181,6 @@ static int mtk_mipi_tx_probe(struct platform_device *pdev)
 	phy_provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
 	if (IS_ERR(phy_provider))
 		return PTR_ERR(phy_provider);
-
-	mipi_tx->dev = dev;
-
-	mtk_mipi_tx_get_calibration_datal(mipi_tx);
 
 	return devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get, &mipi_tx->pll_hw);
 }
