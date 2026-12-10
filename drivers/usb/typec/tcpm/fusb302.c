@@ -95,6 +95,7 @@ struct fusb302_chip {
 
 	struct workqueue_struct *wq;
 	struct delayed_work bc_lvl_handler;
+	struct delayed_work vbus_discharge_work;
 
 	/* lock for sharing chip states */
 	struct mutex lock;
@@ -109,6 +110,7 @@ struct fusb302_chip {
 	/* port status */
 	bool vconn_on;
 	bool vbus_on;
+	bool vbus_discharge_on;
 	bool charge_on;
 	bool pd_rx_on;
 	bool vbus_present;
@@ -405,6 +407,52 @@ static int fusb302_init_aw35615(struct fusb302_chip *chip)
 				 AW35615_REG_CONTROL5_EN_PD3_MSG);
 }
 
+/*
+ * The AW35615 has a VBUS discharge switch, but no autonomous discharge on
+ * disconnect and no vSafe0V detection, so it cannot back TCPM's
+ * auto discharge. As a source, it discharges VBUS each time the VBUS supply
+ * is turned off, for tSafe0V, the time TCPM gives VBUS to fall to vSafe0V.
+ * The discharge stops early when VBUS is turned back on, or when VBUS
+ * rises again because the partner drives it (power role swap).
+ *
+ * Called with chip->lock held.
+ */
+static void fusb302_set_vbus_discharge(struct fusb302_chip *chip, bool on)
+{
+	int ret;
+
+	if (chip->type != AW35615 || chip->vbus_discharge_on == on)
+		return;
+
+	if (!on)
+		cancel_delayed_work(&chip->vbus_discharge_work);
+
+	ret = fusb302_i2c_mask_write(chip, AW35615_REG_CONTROL5,
+				     AW35615_REG_CONTROL5_VBUS_DIS_SEL_MASK,
+				     on ? AW35615_REG_CONTROL5_VBUS_DIS_660_OHM : 0);
+	if (ret < 0) {
+		fusb302_log(chip, "cannot %s vbus discharge, ret=%d",
+			    on ? "start" : "stop", ret);
+		return;
+	}
+	chip->vbus_discharge_on = on;
+	fusb302_log(chip, "vbus discharge := %s", str_on_off(on));
+
+	if (on)
+		mod_delayed_work(chip->wq, &chip->vbus_discharge_work,
+				 msecs_to_jiffies(PD_T_SAFE_0V));
+}
+
+static void fusb302_vbus_discharge_work(struct work_struct *work)
+{
+	struct fusb302_chip *chip = container_of(work, struct fusb302_chip,
+						 vbus_discharge_work.work);
+
+	mutex_lock(&chip->lock);
+	fusb302_set_vbus_discharge(chip, false);
+	mutex_unlock(&chip->lock);
+}
+
 static int fusb302_set_power_mode(struct fusb302_chip *chip, u8 power_mode)
 {
 	int ret = 0;
@@ -424,6 +472,9 @@ static int tcpm_init(struct tcpc_dev *dev)
 	ret = fusb302_sw_reset(chip);
 	if (ret < 0)
 		return ret;
+	/* The reset turned the VBUS discharge off */
+	cancel_delayed_work(&chip->vbus_discharge_work);
+	chip->vbus_discharge_on = false;
 	ret = fusb302_enable_tx_auto_retries(chip, FUSB_REG_CONTROL3_N_RETRIES_3);
 	if (ret < 0)
 		return ret;
@@ -793,10 +844,12 @@ static int tcpm_set_vbus(struct tcpc_dev *dev, bool on, bool charge)
 	if (chip->vbus_on == on) {
 		fusb302_log(chip, "vbus is already %s", str_on_off(on));
 	} else {
-		if (on)
+		if (on) {
+			fusb302_set_vbus_discharge(chip, false);
 			ret = regulator_enable(chip->vbus);
-		else
+		} else {
 			ret = regulator_disable(chip->vbus);
+		}
 		if (ret < 0) {
 			fusb302_log(chip, "cannot %s vbus regulator, ret=%d",
 				    str_enable_disable(on), ret);
@@ -804,6 +857,8 @@ static int tcpm_set_vbus(struct tcpc_dev *dev, bool on, bool charge)
 		}
 		chip->vbus_on = on;
 		fusb302_log(chip, "vbus := %s", str_on_off(on));
+		if (!on)
+			fusb302_set_vbus_discharge(chip, true);
 	}
 	if (chip->charge_on == charge)
 		fusb302_log(chip, "charge is already %s", str_on_off(charge));
@@ -1572,6 +1627,9 @@ static void fusb302_irq_work(struct work_struct *work)
 			chip->vbus_present = vbus_present;
 			tcpm_vbus_change(chip->tcpm_port);
 		}
+		/* The partner drives VBUS now: stop discharging it */
+		if (vbus_present && !chip->vbus_on)
+			fusb302_set_vbus_discharge(chip, false);
 	}
 
 	if ((interrupta & FUSB_REG_INTERRUPTA_TOGDONE) && intr_togdone) {
@@ -1702,6 +1760,15 @@ static const struct property_entry port_props[] = {
 	{ }
 };
 
+/* Stops a VBUS discharge left running once TCPM is gone */
+static void fusb302_stop_vbus_discharge(struct fusb302_chip *chip)
+{
+	cancel_delayed_work_sync(&chip->vbus_discharge_work);
+	mutex_lock(&chip->lock);
+	fusb302_set_vbus_discharge(chip, false);
+	mutex_unlock(&chip->lock);
+}
+
 static int fusb302_identify(struct fusb302_chip *chip)
 {
 	u8 id, vdl, vdh;
@@ -1790,6 +1857,8 @@ static int fusb302_probe(struct i2c_client *client)
 	spin_lock_init(&chip->irq_lock);
 	INIT_WORK(&chip->irq_work, fusb302_irq_work);
 	INIT_DELAYED_WORK(&chip->bc_lvl_handler, fusb302_bc_lvl_handler_work);
+	INIT_DELAYED_WORK(&chip->vbus_discharge_work,
+			  fusb302_vbus_discharge_work);
 	init_tcpc_dev(&chip->tcpc_dev);
 	fusb302_debugfs_init(chip);
 
@@ -1834,6 +1903,7 @@ static int fusb302_probe(struct i2c_client *client)
 tcpm_unregister_port:
 	tcpm_unregister_port(chip->tcpm_port);
 	fwnode_handle_put(chip->tcpc_dev.fwnode);
+	fusb302_stop_vbus_discharge(chip);
 destroy_workqueue:
 	fusb302_debugfs_exit(chip);
 	destroy_workqueue(chip->wq);
@@ -1851,6 +1921,7 @@ static void fusb302_remove(struct i2c_client *client)
 	cancel_delayed_work_sync(&chip->bc_lvl_handler);
 	tcpm_unregister_port(chip->tcpm_port);
 	fwnode_handle_put(chip->tcpc_dev.fwnode);
+	fusb302_stop_vbus_discharge(chip);
 	destroy_workqueue(chip->wq);
 	fusb302_debugfs_exit(chip);
 }
