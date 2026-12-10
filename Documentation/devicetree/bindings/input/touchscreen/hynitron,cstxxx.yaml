@@ -30,6 +30,9 @@ properties:
   reset-gpios:
     maxItems: 1
 
+  vdd-supply:
+    description: Power supply of the controller
+
   touchscreen-size-x: true
   touchscreen-size-y: true
   touchscreen-inverted-x: true
