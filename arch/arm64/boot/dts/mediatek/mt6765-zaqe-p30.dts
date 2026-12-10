@@ -1158,6 +1158,14 @@
 	regulator-always-on;
 };
 
+/*
+ * A long press of the power key resets the system, as with the stock
+ * firmware. Without power-off-time-sec the long-press time is 8 s.
+ */
+&mt6357keys {
+	mediatek,long-press-mode = <1>;
+};
+
 &pio {
 	disp_pwm_pins: disp-pwm-0 {
 		pwm-pins {
