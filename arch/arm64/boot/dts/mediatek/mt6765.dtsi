@@ -11,7 +11,7 @@
 
 / {
 	compatible = "mediatek,mt6765";
-	interrupt-parent = <&sysirq>;
+	interrupt-parent = <&cirq>;
 	#address-cells = <2>;
 	#size-cells = <2>;
 
@@ -350,6 +350,15 @@
 			#interrupt-cells = <3>;
 			interrupt-controller;
 			interrupt-parent = <&gic>;
+		};
+
+		cirq: interrupt-controller@10204000 {
+			compatible = "mediatek,mt6765-cirq", "mediatek,mtk-cirq";
+			reg = <0 0x10204000 0 0x400>;
+			#interrupt-cells = <3>;
+			interrupt-controller;
+			interrupt-parent = <&sysirq>;
+			mediatek,ext-irq-range = <72 279>;
 		};
 
 		uart0: serial@11002000 {
