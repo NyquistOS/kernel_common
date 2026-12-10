@@ -1857,6 +1857,8 @@ patternProperties:
     description: Yuridenki-Shokai Co. Ltd.
   "^yuzukihd,.*":
     description: YuzukiHD Open Source Hardware
+  "^zaqe,.*":
+    description: ZAQE
   "^zarlink,.*":
     description: Zarlink Semiconductor
   "^zealz,.*":
