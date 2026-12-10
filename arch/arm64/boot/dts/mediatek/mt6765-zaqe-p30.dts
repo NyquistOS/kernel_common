@@ -6,6 +6,7 @@
 /dts-v1/;
 
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
 #include "mt6765.dtsi"
@@ -76,6 +77,21 @@
 			remote-endpoint = <&panel_in>;
 		};
 	};
+};
+
+/*
+ * Previous and Next are the two keys of the matrix, on KPCOL0 and KPCOL1
+ * with the internal KPROW0.
+ */
+&keypad {
+	keypad,num-rows = <1>;
+	keypad,num-columns = <2>;
+	linux,keymap = <MATRIX_KEY(0, 0, KEY_PREVIOUSSONG)
+			MATRIX_KEY(0, 1, KEY_NEXTSONG)>;
+	debounce-delay-ms = <32>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&keypad_pins>;
+	status = "okay";
 };
 
 &mipi_tx0 {
@@ -155,6 +171,15 @@
 		pwm-pins {
 			pinmux = <PINMUX_GPIO43__FUNC_DISP_PWM>;
 			bias-disable;
+		};
+	};
+
+	keypad_pins: keypad-0 {
+		col-pins {
+			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>,
+				 <PINMUX_GPIO94__FUNC_KPCOL1>;
+			bias-pull-up;
+			input-enable;
 		};
 	};
 
