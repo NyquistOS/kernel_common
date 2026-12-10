@@ -130,6 +130,28 @@
 	};
 };
 
+&i2c1 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1_pins>;
+	status = "okay";
+
+	/*
+	 * MEMSensing MSA311 accelerometer, polled (no interrupt line) and
+	 * powered from an always-on rail. It is turned 180 degrees about the
+	 * device's X axis, facing the back: its X axis is the device's X
+	 * axis, its Y and Z axes point the other way. The P30's original
+	 * firmware reported its data the same way (X, -Y, -Z).
+	 */
+	accelerometer@62 {
+		compatible = "memsensing,msa311";
+		reg = <0x62>;
+		mount-matrix = "1",  "0",  "0",
+			       "0", "-1",  "0",
+			       "0",  "0", "-1";
+	};
+};
+
 &keypad {
 	keypad,num-rows = <1>;
 	keypad,num-columns = <2>;
@@ -225,6 +247,15 @@
 		bus-pins {
 			pinmux = <PINMUX_GPIO82__FUNC_SDA0>,
 				 <PINMUX_GPIO83__FUNC_SCL0>;
+			bias-pull-up;
+			input-schmitt-enable;
+		};
+	};
+
+	i2c1_pins: i2c1-0 {
+		bus-pins {
+			pinmux = <PINMUX_GPIO81__FUNC_SDA1>,
+				 <PINMUX_GPIO84__FUNC_SCL1>;
 			bias-pull-up;
 			input-schmitt-enable;
 		};
