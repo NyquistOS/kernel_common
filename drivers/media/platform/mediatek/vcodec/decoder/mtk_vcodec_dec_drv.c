@@ -125,7 +125,8 @@ static int mtk_vcodec_get_reg_bases(struct mtk_vcodec_dec_dev *dev)
 		"hwd",
 		"hwq",
 		"hwb",
-		"hwg"
+		"hwg",
+		"hevc"
 	};
 
 	/*
@@ -160,12 +161,26 @@ static int mtk_vcodec_get_reg_bases(struct mtk_vcodec_dec_dev *dev)
 			dev_dbg(&pdev->dev, "reg[%d] base=%p", i, dev->reg_base[i]);
 		}
 	} else {
-		for (i = 0; i < reg_num; i++) {
-			dev->reg_base[i+1] = devm_platform_ioremap_resource_byname(pdev, mtk_dec_reg_names[i]);
-			if (IS_ERR(dev->reg_base[i+1]))
-				return PTR_ERR(dev->reg_base[i+1]);
+		int mapped = 0;
+
+		/* Map every block the devicetree names; cores lack some. */
+		for (i = 0; i < ARRAY_SIZE(mtk_dec_reg_names); i++) {
+			if (!platform_get_resource_byname(pdev, IORESOURCE_MEM,
+							  mtk_dec_reg_names[i]))
+				continue;
+
+			dev->reg_base[i + 1] =
+				devm_platform_ioremap_resource_byname(pdev, mtk_dec_reg_names[i]);
+			if (IS_ERR(dev->reg_base[i + 1]))
+				return PTR_ERR(dev->reg_base[i + 1]);
 
 			dev_dbg(&pdev->dev, "reg[%d] base=%p", i + 1, dev->reg_base[i + 1]);
+			mapped++;
+		}
+
+		if (mapped != reg_num) {
+			dev_err(&pdev->dev, "Unknown register names\n");
+			return -EINVAL;
 		}
 
 		dev->vdecsys_regmap = syscon_regmap_lookup_by_phandle(pdev->dev.of_node,

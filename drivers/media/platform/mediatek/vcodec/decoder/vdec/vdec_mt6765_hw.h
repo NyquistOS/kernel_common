@@ -14,7 +14,9 @@
 #include <linux/types.h>
 
 struct mtk_vcodec_dec_ctx;
+struct mtk_vcodec_mem;
 struct regmap;
+struct vb2_buffer;
 
 /* VCODECSYS (GCON) */
 #define MT6765_GCON_CG_STA		0x00
@@ -139,6 +141,9 @@ struct regmap;
 #define AMV_CTRL220_DIRECT_8X8		BIT(5)
 
 #define AMV_POC_MASK			GENMASK(17, 0)
+/* How the reference was coded, for direct prediction from it. */
+#define AMV_POC_MBAFF_FRAME		BIT(18)
+#define AMV_POC_FIELD_CODED		BIT(19)
 #define AMV_POC_LONG_TERM		BIT(20)
 #define AMV_POC_TOP_FIRST		BIT(21)
 #define AMV_POC_BOTTOM			BIT(22)
@@ -186,6 +191,7 @@ struct mt6765_vdec_hw {
 	void __iomem *avld;
 	void __iomem *amv;
 	void __iomem *pp;
+	void __iomem *hevc;	/* HEVC_VLD; NULL if the devicetree omits it */
 	struct regmap *sys;
 	struct device *dev;
 };
@@ -215,6 +221,8 @@ void mt6765_vdec_skip(struct mt6765_vdec_hw *hw, unsigned int n);
 void mt6765_vdec_write_scaling_list(struct mt6765_vdec_hw *hw, unsigned int idx,
 				    const u8 *coeffs);
 int mt6765_vdec_poll_set(struct mt6765_vdec_hw *hw, void __iomem *reg);
+int mt6765_vdec_bs_append(struct vb2_buffer *vb, const struct mtk_vcodec_mem *bs,
+			  const void *data, size_t len);
 void mt6765_vdec_break(struct mt6765_vdec_hw *hw);
 
 #endif /* _VDEC_MT6765_HW_H_ */

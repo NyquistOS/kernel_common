@@ -8,6 +8,8 @@
  */
 
 #include <linux/delay.h>
+#include <linux/dma-buf.h>
+#include <linux/dma-mapping.h>
 #include <linux/iopoll.h>
 #include <linux/regmap.h>
 
@@ -27,6 +29,7 @@ void mt6765_vdec_hw_get(struct mt6765_vdec_hw *hw, struct mtk_vcodec_dec_ctx *ct
 	hw->avld = dev->reg_base[VDEC_AD];
 	hw->amv = dev->reg_base[VDEC_AV];
 	hw->pp = dev->reg_base[VDEC_PP];
+	hw->hevc = dev->reg_base[VDEC_HEVC_VLD];
 	hw->sys = dev->vdecsys_regmap;
 	hw->dev = &dev->plat_dev->dev;
 }
@@ -217,6 +220,36 @@ int mt6765_vdec_poll_set(struct mt6765_vdec_hw *hw, void __iomem *reg)
 	return readl_poll_timeout_atomic(reg, val, val, 1, 1500);
 }
 
+/*
+ * Write @len bytes after the @bs->size bytes of bitstream in @vb, which has
+ * room for them, and make them visible to the decoder: the buffer was
+ * synced for the device when it was queued, and a DMA-BUF client (such as
+ * Codec2) maps it cached.
+ */
+int mt6765_vdec_bs_append(struct vb2_buffer *vb, const struct mtk_vcodec_mem *bs,
+			  const void *data, size_t len)
+{
+	struct vb2_queue *q = vb->vb2_queue;
+	struct dma_buf *dbuf = NULL;
+	int ret;
+
+	if (vb->memory == VB2_MEMORY_DMABUF) {
+		dbuf = vb->planes[0].dbuf;
+		ret = dma_buf_begin_cpu_access(dbuf, DMA_TO_DEVICE);
+		if (ret)
+			return ret;
+	}
+
+	memcpy((u8 *)bs->va + bs->size, data, len);
+
+	if (dbuf)
+		return dma_buf_end_cpu_access(dbuf, DMA_TO_DEVICE);
+	if (q->non_coherent_mem)
+		dma_sync_single_for_device(q->dev, bs->dma_addr + bs->size, len,
+					   DMA_TO_DEVICE);
+	return 0;
+}
+
 /* Stop the core at a safe point (used on timeout or error). */
 void mt6765_vdec_break(struct mt6765_vdec_hw *hw)
 {
@@ -234,3 +267,5 @@ void mt6765_vdec_break(struct mt6765_vdec_hw *hw)
 	writel(0x101, hw->vld + VLD_SRST);
 	writel(0, hw->vld + VLD_SRST);
 }
+
+MODULE_IMPORT_NS("DMA_BUF");
