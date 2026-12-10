@@ -4,6 +4,7 @@
  * Author: Andrew-CT Chen <andrew-ct.chen@mediatek.com>
  */
 
+#include <linux/bits.h>
 #include <linux/device.h>
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
@@ -11,6 +12,12 @@
 #include <linux/nvmem-provider.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
+#include <linux/unaligned.h>
+
+#include <dt-bindings/nvmem/mediatek,mt6765-efuse.h>
+
+#define MT6765_FAB_INFO2		0x7a8
+#define MT6765_FAB_INFO2_LY		BIT(1)
 
 struct mtk_efuse_pdata {
 	void (*fixup_dt_cell_info)(struct nvmem_device *nvmem,
@@ -61,6 +68,63 @@ static void mtk_efuse_fixup_dt_cell_info(struct nvmem_device *nvmem,
 		cell->read_post_process = mtk_efuse_gpu_speedbin_pp;
 }
 
+static unsigned int mt6765_cpu_segment(u8 segment)
+{
+	switch (segment) {
+	case 0x00:
+		return MT6765_CPU_SEG_NONE;
+	case 0x01:
+	case 0x07:
+	case 0x08:
+	case 0x09:
+	case 0x0f:
+	case 0x19:
+		return MT6765_CPU_SEG_MT6762;
+	case 0x02:
+	case 0x05:
+		return MT6765_CPU_SEG_MT6765T;
+	case 0x03:
+	case 0x04:
+		return MT6765_CPU_SEG_MT6765;
+	case 0x14:
+		return MT6765_CPU_SEG_MT6765R;
+	case 0x20:
+		return MT6765_CPU_SEG_MT6762D;
+	case 0x24:
+		return MT6765_CPU_SEG_MT6765X;
+	default:
+		return MT6765_CPU_SEG_OTHER;
+	}
+}
+
+static int mt6765_efuse_cpu_speedbin_pp(void *context, const char *id,
+					int index, unsigned int offset,
+					void *data, size_t bytes)
+{
+	struct mtk_efuse_priv *priv = context;
+	unsigned int segment;
+	bool ly;
+
+	if (bytes != sizeof(u32))
+		return -EINVAL;
+
+	/* The segment is the low byte of the word, the LY flag is elsewhere */
+	segment = mt6765_cpu_segment(*(u8 *)data);
+	ly = readl(priv->base + MT6765_FAB_INFO2) & MT6765_FAB_INFO2_LY;
+
+	put_unaligned_le32(MT6765_CPU_BIN(segment, ly), data);
+
+	return 0;
+}
+
+static void mt6765_efuse_fixup_dt_cell_info(struct nvmem_device *nvmem,
+					    struct nvmem_cell_info *cell)
+{
+	if (!strcmp(cell->name, "cpu-speedbin") && !cell->nbits &&
+	    cell->bytes == sizeof(u32))
+		cell->read_post_process = mt6765_efuse_cpu_speedbin_pp;
+}
+
 static int mtk_efuse_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -101,6 +165,10 @@ static int mtk_efuse_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static const struct mtk_efuse_pdata mtk_mt6765_efuse_pdata = {
+	.fixup_dt_cell_info = mt6765_efuse_fixup_dt_cell_info,
+};
+
 static const struct mtk_efuse_pdata mtk_mt8186_efuse_pdata = {
 	.fixup_dt_cell_info = mtk_efuse_fixup_dt_cell_info,
 };
@@ -109,6 +177,7 @@ static const struct mtk_efuse_pdata mtk_efuse_pdata = {
 };
 
 static const struct of_device_id mtk_efuse_of_match[] = {
+	{ .compatible = "mediatek,mt6765-efuse", .data = &mtk_mt6765_efuse_pdata },
 	{ .compatible = "mediatek,mt8173-efuse", .data = &mtk_efuse_pdata },
 	{ .compatible = "mediatek,mt8186-efuse", .data = &mtk_mt8186_efuse_pdata },
 	{ .compatible = "mediatek,efuse", .data = &mtk_efuse_pdata },
