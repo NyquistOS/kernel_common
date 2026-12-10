@@ -63,6 +63,9 @@ properties:
     description: A phandle to USB power domain node to control USB's MTCMOS
     maxItems: 1
 
+  vusb33-supply:
+    description: Regulator of USB AVDD3.3v
+
   connector:
     $ref: /schemas/connector/usb-connector.yaml#
     description: Connector for dual role switch
