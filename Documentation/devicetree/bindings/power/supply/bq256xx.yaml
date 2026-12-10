@@ -60,6 +60,8 @@ properties:
 
   monitored-battery: true
 
+  power-supplies: true
+
   interrupts:
     maxItems: 1
     description: |
