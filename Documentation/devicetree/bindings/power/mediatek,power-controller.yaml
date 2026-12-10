@@ -158,6 +158,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - mediatek,mt6765-power-controller
               - mediatek,mt8183-power-controller
     then:
       properties:
