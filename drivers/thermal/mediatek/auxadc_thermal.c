@@ -1070,21 +1070,29 @@ static int mtk_thermal_extract_efuse_v3(struct mtk_thermal *mt, u32 *buf)
 	return 0;
 }
 
-static int mtk_thermal_get_calibration_data(struct device *dev,
-					    struct mtk_thermal *mt)
+static void mtk_thermal_set_default_calibration(struct mtk_thermal *mt)
 {
-	struct nvmem_cell *cell;
-	u32 *buf;
-	size_t len;
-	int i, ret = 0;
+	int i;
 
-	/* Start with default values */
 	mt->adc_ge = 512;
 	mt->adc_oe = 512;
 	for (i = 0; i < mt->conf->num_sensors; i++)
 		mt->vts[i] = 260;
 	mt->degc_cali = 40;
 	mt->o_slope = 0;
+	mt->o_slope_sign = 0;
+}
+
+static int mtk_thermal_get_calibration_data(struct device *dev,
+					    struct mtk_thermal *mt)
+{
+	struct nvmem_cell *cell;
+	u32 *buf;
+	size_t len;
+	int ret = 0;
+
+	/* Start with default values */
+	mtk_thermal_set_default_calibration(mt);
 
 	cell = nvmem_cell_get(dev, "calibration-data");
 	if (IS_ERR(cell)) {
@@ -1122,7 +1130,8 @@ static int mtk_thermal_get_calibration_data(struct device *dev,
 	}
 
 	if (ret) {
-		dev_info(dev, "Device not calibrated, using default calibration values\n");
+		dev_warn(dev, "Device not calibrated, using default calibration values\n");
+		mtk_thermal_set_default_calibration(mt);
 		ret = 0;
 	}
 
