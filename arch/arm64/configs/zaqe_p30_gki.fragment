@@ -91,6 +91,14 @@ CONFIG_MMC_MTK=m
 # I2C
 CONFIG_I2C_MT65XX=m
 
+# eFuse (calibration data), AUXADC and the SoC temperature sensors
+CONFIG_NVMEM_MTK_EFUSE=m
+# No MT6765 entry in its table
+# CONFIG_MTK_SOCINFO is not set
+CONFIG_MEDIATEK_MT6577_AUXADC=m
+CONFIG_MTK_THERMAL=m
+CONFIG_MTK_SOC_THERMAL=m
+
 # Input: the Previous/Next keypad, the volume wheel and the touchscreen.
 # The Play/Pause key uses gpio-keys, built in by gki_defconfig.
 CONFIG_KEYBOARD_MT6779=m
