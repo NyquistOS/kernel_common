@@ -22,6 +22,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/property.h>
+#include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
 
 /* Per chip data */
@@ -432,13 +433,19 @@ static int hyn_probe(struct i2c_client *client)
 	if (!ts_data->chip)
 		return -EINVAL;
 
+	/* Keep the controller in reset until its supply is up. */
 	ts_data->reset_gpio = devm_gpiod_get(&client->dev,
-					     "reset", GPIOD_OUT_LOW);
+					     "reset", GPIOD_OUT_HIGH);
 	err = PTR_ERR_OR_ZERO(ts_data->reset_gpio);
 	if (err) {
 		dev_err(&client->dev, "request reset gpio failed: %d\n", err);
 		return err;
 	}
+
+	err = devm_regulator_get_enable(&client->dev, "vdd");
+	if (err)
+		return dev_err_probe(&client->dev, err,
+				     "failed to enable vdd supply\n");
 
 	hyn_reset_proc(client, 60);
 
