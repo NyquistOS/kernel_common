@@ -68,6 +68,11 @@ static const u8 rd_mda_value[] = {
 	[SRC_CURRENT_HIGH] = 61,	/* 2604mV */
 };
 
+enum fusb302_type {
+	FUSB302,
+	AW35615,
+};
+
 #define LOG_BUFFER_ENTRIES	1024
 #define LOG_BUFFER_ENTRY_SIZE	128
 
@@ -76,6 +81,7 @@ struct fusb302_chip {
 	struct i2c_client *i2c_client;
 	struct tcpm_port *tcpm_port;
 	struct tcpc_dev tcpc_dev;
+	enum fusb302_type type;
 
 	struct regulator *vbus;
 
@@ -382,6 +388,23 @@ static int fusb302_init_interrupt(struct fusb302_chip *chip)
 	return ret;
 }
 
+/*
+ * The AW35615 answers PD 3.0 messages only once EN_PD3_MSG is set, and its
+ * CONTROL5 register only takes writes while EN_PAR_CFG is set.
+ */
+static int fusb302_init_aw35615(struct fusb302_chip *chip)
+{
+	int ret;
+
+	ret = fusb302_i2c_set_bits(chip, FUSB_REG_CONTROL4,
+				   AW35615_REG_CONTROL4_EN_PAR_CFG);
+	if (ret < 0)
+		return ret;
+
+	return fusb302_i2c_write(chip, AW35615_REG_CONTROL5,
+				 AW35615_REG_CONTROL5_EN_PD3_MSG);
+}
+
 static int fusb302_set_power_mode(struct fusb302_chip *chip, u8 power_mode)
 {
 	int ret = 0;
@@ -407,6 +430,11 @@ static int tcpm_init(struct tcpc_dev *dev)
 	ret = fusb302_init_interrupt(chip);
 	if (ret < 0)
 		return ret;
+	if (chip->type == AW35615) {
+		ret = fusb302_init_aw35615(chip);
+		if (ret < 0)
+			return ret;
+	}
 	ret = fusb302_set_power_mode(chip, FUSB_REG_POWER_PWR_ALL);
 	if (ret < 0)
 		return ret;
@@ -1674,6 +1702,37 @@ static const struct property_entry port_props[] = {
 	{ }
 };
 
+static int fusb302_identify(struct fusb302_chip *chip)
+{
+	u8 id, vdl, vdh;
+	u16 vendor_id;
+	int ret;
+
+	if (chip->type != AW35615)
+		return 0;
+
+	ret = fusb302_i2c_read(chip, FUSB_REG_DEVICE_ID, &id);
+	if (ret < 0)
+		return ret;
+	ret = fusb302_i2c_read(chip, AW35615_REG_VDL, &vdl);
+	if (ret < 0)
+		return ret;
+	ret = fusb302_i2c_read(chip, AW35615_REG_VDH, &vdh);
+	if (ret < 0)
+		return ret;
+
+	vendor_id = vdh << 8 | vdl;
+	if (vendor_id != AW35615_VENDOR_ID) {
+		dev_err(chip->dev, "unexpected vendor ID 0x%04x\n", vendor_id);
+		return -ENODEV;
+	}
+
+	dev_info(chip->dev, "AW35615, device ID 0x%02x, vendor ID 0x%04x\n",
+		 id, vendor_id);
+
+	return 0;
+}
+
 static struct fwnode_handle *fusb302_fwnode_get(struct device *dev)
 {
 	struct fwnode_handle *fwnode;
@@ -1704,6 +1763,7 @@ static int fusb302_probe(struct i2c_client *client)
 
 	chip->i2c_client = client;
 	chip->dev = &client->dev;
+	chip->type = (uintptr_t)i2c_get_match_data(client);
 	mutex_init(&chip->lock);
 
 	/*
@@ -1732,6 +1792,10 @@ static int fusb302_probe(struct i2c_client *client)
 	INIT_DELAYED_WORK(&chip->bc_lvl_handler, fusb302_bc_lvl_handler_work);
 	init_tcpc_dev(&chip->tcpc_dev);
 	fusb302_debugfs_init(chip);
+
+	ret = fusb302_identify(chip);
+	if (ret < 0)
+		goto destroy_workqueue;
 
 	if (client->irq) {
 		chip->gpio_int_n_irq = client->irq;
@@ -1822,13 +1886,15 @@ static int fusb302_pm_resume(struct device *dev)
 }
 
 static const struct of_device_id fusb302_dt_match[] __maybe_unused = {
-	{.compatible = "fcs,fusb302"},
+	{ .compatible = "awinic,aw35615", .data = (void *)AW35615 },
+	{ .compatible = "fcs,fusb302", .data = (void *)FUSB302 },
 	{},
 };
 MODULE_DEVICE_TABLE(of, fusb302_dt_match);
 
 static const struct i2c_device_id fusb302_i2c_device_id[] = {
-	{ "typec_fusb302" },
+	{ "typec_fusb302", FUSB302 },
+	{ "aw35615", AW35615 },
 	{}
 };
 MODULE_DEVICE_TABLE(i2c, fusb302_i2c_device_id);
