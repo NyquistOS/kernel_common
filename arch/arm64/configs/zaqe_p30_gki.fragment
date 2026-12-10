@@ -91,6 +91,12 @@ CONFIG_MMC_MTK=m
 # I2C
 CONFIG_I2C_MT65XX=m
 
+# Input: the Previous/Next keypad, the volume wheel and the touchscreen.
+# The Play/Pause key uses gpio-keys, built in by gki_defconfig.
+CONFIG_KEYBOARD_MT6779=m
+CONFIG_INPUT_GPIO_ROTARY_ENCODER=m
+CONFIG_TOUCHSCREEN_HYNITRON_CSTXXX=m
+
 # Multimedia: MMSYS (clock gates, routing, resets), SMI, M4U and GCE
 CONFIG_MTK_MMSYS=m
 CONFIG_MTK_SMI=m
