@@ -234,7 +234,7 @@
 	 * Keys as LK reads them. The power key is the MT6357 PWRKEY
 	 * (hardware key 8). No reset, recovery or factory key is set: LK then
 	 * reads all three as hardware key 0, the MT6357 HOMEKEY input. Of the
-	 * matrix, only KPROW0 with KPCOL0 (Previous) and KPCOL1 (Next) is
+	 * matrix, only KPROW0 with KPCOL0 (Next) and KPCOL1 (Previous) is
 	 * wired. LK reads the key map but does not use it. The download-key,
 	 * pwrkey-eint-gpio and pwkey-gpio-din values are the stock ones.
 	 */
@@ -246,7 +246,7 @@
 		mediatek,kpd-use-extend-type = <0>;
 		mediatek,kpd-hw-map-num = <72>;
 		mediatek,kpd-hw-init-map = <
-			KEY_PREVIOUSSONG KEY_NEXTSONG 0 0 0 0 0 0 0 0 0 0
+			KEY_NEXTSONG KEY_PREVIOUSSONG 0 0 0 0 0 0 0 0 0 0
 			0 0 0 0 0 0 0 0 0 0 0 0
 			0 0 0 0 0 0 0 0 0 0 0 0
 			0 0 0 0 0 0 0 0 0 0 0 0
