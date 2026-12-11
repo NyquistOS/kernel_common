@@ -453,6 +453,7 @@
 			#mbox-cells = <2>;
 			clocks = <&infracfg CLK_IFR_GCE>;
 			clock-names = "gce";
+			power-domains = <&spm MT6765_POWER_DOMAIN_MM>;
 		};
 
 		auxadc: adc@11001000 {
