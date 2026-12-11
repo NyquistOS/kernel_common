@@ -495,21 +495,41 @@ static const struct mtk_gate_regs top2_cg_regs = {
 	.sta_ofs = 0x320,
 };
 
+/*
+ * MediaTek's kernel does not register some gates of the modem, connectivity,
+ * USB and UFS blocks, and leaves them as the bootloader set them. Do the same:
+ * don't gate them as unused, and keep them out of the sync_state hold, which
+ * would release them as well.
+ */
+#define CLK_MTK_BOOT_STATE	(CLK_IGNORE_UNUSED | CLK_DONT_HOLD_STATE)
+
+#define GATE_TOP0_FLAGS(_id, _name, _parent, _shift, _flags)		\
+	GATE_MTK_FLAGS(_id, _name, _parent, &top0_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_no_setclr, _flags)
+
 #define GATE_TOP0(_id, _name, _parent, _shift)				\
-	GATE_MTK(_id, _name, _parent, &top0_cg_regs, _shift, &mtk_clk_gate_ops_no_setclr)
+	GATE_TOP0_FLAGS(_id, _name, _parent, _shift, 0)
+
+#define GATE_TOP1_FLAGS(_id, _name, _parent, _shift, _flags)		\
+	GATE_MTK_FLAGS(_id, _name, _parent, &top1_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_no_setclr_inv, _flags)
 
 #define GATE_TOP1(_id, _name, _parent, _shift)				\
-	GATE_MTK(_id, _name, _parent, &top1_cg_regs, _shift, &mtk_clk_gate_ops_no_setclr_inv)
+	GATE_TOP1_FLAGS(_id, _name, _parent, _shift, 0)
 
 #define GATE_TOP2(_id, _name, _parent, _shift)				\
 	GATE_MTK(_id, _name, _parent, &top2_cg_regs, _shift, &mtk_clk_gate_ops_no_setclr)
 
 static const struct mtk_gate top_clks[] = {
 	/* TOP0 */
-	GATE_TOP0(CLK_TOP_MD_32K, "md_32k", "f_frtc_ck", 8),
-	GATE_TOP0(CLK_TOP_MD_26M, "md_26m", "f_f26m_ck", 9),
-	GATE_TOP0(CLK_TOP_MD2_32K, "md2_32k", "f_frtc_ck", 10),
-	GATE_TOP0(CLK_TOP_MD2_26M, "md2_26m", "f_f26m_ck", 11),
+	GATE_TOP0_FLAGS(CLK_TOP_MD_32K, "md_32k", "f_frtc_ck", 8,
+			CLK_MTK_BOOT_STATE),
+	GATE_TOP0_FLAGS(CLK_TOP_MD_26M, "md_26m", "f_f26m_ck", 9,
+			CLK_MTK_BOOT_STATE),
+	GATE_TOP0_FLAGS(CLK_TOP_MD2_32K, "md2_32k", "f_frtc_ck", 10,
+			CLK_MTK_BOOT_STATE),
+	GATE_TOP0_FLAGS(CLK_TOP_MD2_26M, "md2_26m", "f_f26m_ck", 11,
+			CLK_MTK_BOOT_STATE),
 	/* TOP1 */
 	GATE_TOP1(CLK_TOP_ARMPLL_DIVIDER_PLL0_EN,
 		  "arm_div_pll0_en", "arm_div_pll0", 3),
@@ -518,9 +538,12 @@ static const struct mtk_gate top_clks[] = {
 	GATE_TOP1(CLK_TOP_ARMPLL_DIVIDER_PLL2_EN,
 		  "arm_div_pll2_en", "arm_div_pll2", 5),
 	GATE_TOP1(CLK_TOP_FMEM_OCC_DRC_EN, "drc_en", "univpll2_d2", 6),
-	GATE_TOP1(CLK_TOP_USB20_48M_EN, "usb20_48m_en", "usb20_48m_div", 8),
-	GATE_TOP1(CLK_TOP_UNIVPLL_48M_EN, "univpll_48m_en", "univ_48m_div", 9),
-	GATE_TOP1(CLK_TOP_F_UFS_MP_SAP_CFG_EN, "ufs_sap", "f_f26m_ck", 12),
+	GATE_TOP1_FLAGS(CLK_TOP_USB20_48M_EN, "usb20_48m_en", "usb20_48m_div",
+			8, CLK_MTK_BOOT_STATE),
+	GATE_TOP1_FLAGS(CLK_TOP_UNIVPLL_48M_EN, "univpll_48m_en",
+			"univ_48m_div", 9, CLK_MTK_BOOT_STATE),
+	GATE_TOP1_FLAGS(CLK_TOP_F_UFS_MP_SAP_CFG_EN, "ufs_sap", "f_f26m_ck",
+			12, CLK_MTK_BOOT_STATE),
 	GATE_TOP1(CLK_TOP_F_BIST2FPC_EN, "bist2fpc", "f_bist2fpc_ck", 16),
 	/* TOP2 */
 	GATE_TOP2(CLK_TOP_APLL12_DIV0, "apll12_div0", "aud_1_ck", 2),
@@ -671,18 +694,18 @@ static const struct mtk_gate_regs apmixed_cg_regs = {
  */
 static const struct mtk_gate apmixed_clks[] = {
 	/* AUDIO0 */
-	GATE_APMIXED(CLK_APMIXED_SSUSB26M, "apmixed_ssusb26m", "f_f26m_ck",
-		     4),
+	GATE_APMIXED_FLAGS(CLK_APMIXED_SSUSB26M, "apmixed_ssusb26m",
+			   "f_f26m_ck", 4, CLK_MTK_BOOT_STATE),
 	GATE_APMIXED_FLAGS(CLK_APMIXED_APPLL26M, "apmixed_appll26m",
 			   "f_f26m_ck", 5, CLK_IS_CRITICAL),
 	GATE_APMIXED(CLK_APMIXED_MIPIC0_26M, "apmixed_mipic026m", "f_f26m_ck",
 		     6),
-	GATE_APMIXED(CLK_APMIXED_MDPLLGP26M, "apmixed_mdpll26m", "f_f26m_ck",
-		     7),
-	GATE_APMIXED(CLK_APMIXED_MMSYS_F26M, "apmixed_mmsys26m", "f_f26m_ck",
-		     8),
-	GATE_APMIXED(CLK_APMIXED_UFS26M, "apmixed_ufs26m", "f_f26m_ck",
-		     9),
+	GATE_APMIXED_FLAGS(CLK_APMIXED_MDPLLGP26M, "apmixed_mdpll26m",
+			   "f_f26m_ck", 7, CLK_MTK_BOOT_STATE),
+	GATE_APMIXED_FLAGS(CLK_APMIXED_MMSYS_F26M, "apmixed_mmsys26m",
+			   "f_f26m_ck", 8, CLK_MTK_BOOT_STATE),
+	GATE_APMIXED_FLAGS(CLK_APMIXED_UFS26M, "apmixed_ufs26m",
+			   "f_f26m_ck", 9, CLK_MTK_BOOT_STATE),
 	GATE_APMIXED(CLK_APMIXED_MIPIC1_26M, "apmixed_mipic126m", "f_f26m_ck",
 		     11),
 	GATE_APMIXED_FLAGS(CLK_APMIXED_MEMPLL26M, "apmixed_mempll26m",
