@@ -18,6 +18,7 @@
 
 #define MT6765_FAB_INFO2		0x7a8
 #define MT6765_FAB_INFO2_LY		BIT(1)
+#define MT6765_CPU_SEGMENT		0x7e0
 
 struct mtk_efuse_pdata {
 	void (*fixup_dt_cell_info)(struct nvmem_device *nvmem,
@@ -97,22 +98,28 @@ static unsigned int mt6765_cpu_segment(u8 segment)
 	}
 }
 
+/*
+ * The bin comes from two fuses, FAB_INFO2 and the segment word after it. The
+ * fixup below widens the raw read of the cell to span both, so the bin is
+ * decoded from the buffer the nvmem core reads through mtk_reg_read().
+ */
 static int mt6765_efuse_cpu_speedbin_pp(void *context, const char *id,
 					int index, unsigned int offset,
 					void *data, size_t bytes)
 {
-	struct mtk_efuse_priv *priv = context;
+	u8 *buf = data;
 	unsigned int segment;
 	bool ly;
 
-	if (bytes != sizeof(u32))
+	if (offset != MT6765_FAB_INFO2 ||
+	    bytes != MT6765_CPU_SEGMENT + sizeof(u32) - MT6765_FAB_INFO2)
 		return -EINVAL;
 
-	/* The segment is the low byte of the word, the LY flag is elsewhere */
-	segment = mt6765_cpu_segment(*(u8 *)data);
-	ly = readl(priv->base + MT6765_FAB_INFO2) & MT6765_FAB_INFO2_LY;
+	/* The segment is the low byte of its word */
+	segment = mt6765_cpu_segment(buf[MT6765_CPU_SEGMENT - MT6765_FAB_INFO2]);
+	ly = get_unaligned_le32(buf) & MT6765_FAB_INFO2_LY;
 
-	put_unaligned_le32(MT6765_CPU_BIN(segment, ly), data);
+	put_unaligned_le32(MT6765_CPU_BIN(segment, ly), buf);
 
 	return 0;
 }
@@ -120,9 +127,13 @@ static int mt6765_efuse_cpu_speedbin_pp(void *context, const char *id,
 static void mt6765_efuse_fixup_dt_cell_info(struct nvmem_device *nvmem,
 					    struct nvmem_cell_info *cell)
 {
-	if (!strcmp(cell->name, "cpu-speedbin") && !cell->nbits &&
-	    cell->bytes == sizeof(u32))
-		cell->read_post_process = mt6765_efuse_cpu_speedbin_pp;
+	if (strcmp(cell->name, "cpu-speedbin") || cell->nbits ||
+	    cell->offset != MT6765_CPU_SEGMENT || cell->bytes != sizeof(u32))
+		return;
+
+	cell->offset = MT6765_FAB_INFO2;
+	cell->raw_len = MT6765_CPU_SEGMENT + sizeof(u32) - MT6765_FAB_INFO2;
+	cell->read_post_process = mt6765_efuse_cpu_speedbin_pp;
 }
 
 static int mtk_efuse_probe(struct platform_device *pdev)
