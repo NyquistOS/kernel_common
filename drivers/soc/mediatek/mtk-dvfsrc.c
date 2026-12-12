@@ -24,6 +24,9 @@
 #define DVFSRC_V1_SW_REQ2_DRAM_LEVEL	GENMASK(1, 0)
 #define DVFSRC_V1_SW_REQ2_VCORE_LEVEL	GENMASK(3, 2)
 
+/* MT6765: the Vcore request is in DVFSRC_SW_REQ, as in MediaTek's driver */
+#define DVFSRC_MT6765_SW_REQ_VCORE_LEVEL	GENMASK(3, 2)
+
 #define DVFSRC_V2_SW_REQ_DRAM_LEVEL	GENMASK(3, 0)
 #define DVFSRC_V2_SW_REQ_VCORE_LEVEL	GENMASK(6, 4)
 
@@ -109,6 +112,18 @@ static const int dvfsrc_mt8183_regs[] = {
 	[DVFSRC_SW_REQ2] = 0x8,
 	[DVFSRC_LEVEL] = 0xDC,
 	[DVFSRC_SW_BW] = 0x160,
+};
+
+/*
+ * MT6765, as MediaTek's driver maps it. The bandwidth thresholds that BL31
+ * programs compare DVFSRC_SW_BW and DVFSRC_SW_PEAK_BW.
+ */
+static const int dvfsrc_mt6765_regs[] = {
+	[DVFSRC_SW_REQ] = 0x4,
+	[DVFSRC_SW_REQ2] = 0x8,
+	[DVFSRC_LEVEL] = 0xDC,
+	[DVFSRC_SW_BW] = 0x16C,
+	[DVFSRC_SW_PEAK_BW] = 0x160,
 };
 
 static const int dvfsrc_mt8195_regs[] = {
@@ -232,6 +247,23 @@ static void dvfsrc_set_vcore_level_v1(struct mtk_dvfsrc *dvfsrc, u32 level)
 	val |= FIELD_PREP(DVFSRC_V1_SW_REQ2_VCORE_LEVEL, level);
 
 	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ2, val);
+}
+
+static u32 dvfsrc_get_vcore_level_mt6765(struct mtk_dvfsrc *dvfsrc)
+{
+	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ);
+
+	return FIELD_GET(DVFSRC_MT6765_SW_REQ_VCORE_LEVEL, val);
+}
+
+static void dvfsrc_set_vcore_level_mt6765(struct mtk_dvfsrc *dvfsrc, u32 level)
+{
+	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ);
+
+	val &= ~DVFSRC_MT6765_SW_REQ_VCORE_LEVEL;
+	val |= FIELD_PREP(DVFSRC_MT6765_SW_REQ_VCORE_LEVEL, level);
+
+	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, val);
 }
 
 static u32 dvfsrc_get_vcore_level_v2(struct mtk_dvfsrc *dvfsrc)
@@ -459,6 +491,46 @@ static const struct dvfsrc_bw_constraints dvfsrc_bw_constr_v2 = {
 	.max_dram_hrt_bw = 1023,
 };
 
+/* The bandwidth requests of MT6765 are 8-bit, in units of 100 MB/s */
+static const struct dvfsrc_bw_constraints dvfsrc_bw_constr_mt6765 = {
+	.max_dram_nom_bw = 255,
+	.max_dram_peak_bw = 255,
+};
+
+/*
+ * The Vcore and DRAM levels of each of the 16 DVFSRC levels, which BL31
+ * programs from MediaTek's table, indexed by the hardware level.
+ */
+static const struct dvfsrc_opp dvfsrc_opp_mt6765[] = {
+	{ 0, 0 }, { 1, 0 }, { 1, 0 }, { 2, 0 },
+	{ 2, 1 }, { 2, 0 }, { 2, 1 }, { 2, 1 },
+	{ 3, 1 }, { 3, 2 }, { 3, 1 }, { 3, 2 },
+	{ 3, 1 }, { 3, 2 }, { 3, 2 }, { 3, 2 },
+};
+
+/* One table for each SPM firmware (DRAM type) BL31 can run */
+static const struct dvfsrc_opp_desc dvfsrc_opp_mt6765_desc[] = {
+	[0 ... 4] = {
+		.opps = dvfsrc_opp_mt6765,
+		.num_opp = ARRAY_SIZE(dvfsrc_opp_mt6765),
+	},
+};
+
+static const struct dvfsrc_soc_data mt6765_data = {
+	.opps_desc = dvfsrc_opp_mt6765_desc,
+	.num_opps_desc = ARRAY_SIZE(dvfsrc_opp_mt6765_desc),
+	.regs = dvfsrc_mt6765_regs,
+	.get_target_level = dvfsrc_get_target_level_v1,
+	.get_current_level = dvfsrc_get_current_level_v1,
+	.get_vcore_level = dvfsrc_get_vcore_level_mt6765,
+	.set_dram_bw = dvfsrc_set_dram_bw_v1,
+	.set_dram_peak_bw = dvfsrc_set_dram_peak_bw_v1,
+	.set_vcore_level = dvfsrc_set_vcore_level_mt6765,
+	.wait_for_opp_level = dvfsrc_wait_for_opp_level_v1,
+	.wait_for_vcore_level = dvfsrc_wait_for_vcore_level_v1,
+	.bw_constraints = &dvfsrc_bw_constr_mt6765,
+};
+
 static const struct dvfsrc_opp dvfsrc_opp_mt6893_lp4[] = {
 	{ 0, 0 }, { 1, 0 }, { 2, 0 }, { 3, 0 },
 	{ 0, 1 }, { 1, 1 }, { 2, 1 }, { 3, 1 },
@@ -566,6 +638,7 @@ static const struct dvfsrc_soc_data mt8195_data = {
 };
 
 static const struct of_device_id mtk_dvfsrc_of_match[] = {
+	{ .compatible = "mediatek,mt6765-dvfsrc", .data = &mt6765_data },
 	{ .compatible = "mediatek,mt6893-dvfsrc", .data = &mt6893_data },
 	{ .compatible = "mediatek,mt8183-dvfsrc", .data = &mt8183_data },
 	{ .compatible = "mediatek,mt8195-dvfsrc", .data = &mt8195_data },
