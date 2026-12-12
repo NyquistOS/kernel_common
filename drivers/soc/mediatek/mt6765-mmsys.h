@@ -15,12 +15,15 @@
 #define MT6765_DISP_COLOR0_OUT_SEL_IN		0xf64
 #define MT6765_DISP_DSI0_SEL_IN			0xf68
 
+#define MT6765_OVL0_MOUT_EN_MASK		GENMASK(3, 0)
 #define MT6765_OVL0_MOUT_EN_OVL0_2L		BIT(1)
+#define MT6765_OVL0_2L_MOUT_EN_MASK		GENMASK(2, 0)
 #define MT6765_OVL0_2L_MOUT_EN_DISP_PATH0	BIT(0)
 #define MT6765_RDMA0_RSZ0_IN_SOUT_MASK		BIT(0)
 #define MT6765_RDMA0_RSZ0_IN_SOUT_VIRTUAL0	0x0
 #define MT6765_RDMA0_SOUT_MASK			BIT(0)
 #define MT6765_RDMA0_SOUT_COLOR0		0x1
+#define MT6765_DITHER0_MOUT_EN_MASK		GENMASK(1, 0)
 #define MT6765_DITHER0_MOUT_EN_DSI0		BIT(0)
 #define MT6765_DISP_PATH0_SEL_IN_MASK		GENMASK(1, 0)
 #define MT6765_DISP_PATH0_SEL_IN_OVL0_2L	0x1
@@ -35,13 +38,19 @@
  * The RDMA0 output reaches COLOR0 through the RDMA0/RSZ0 output selectors,
  * which must pass RDMA0 straight on, and COLOR0's output selector must
  * take COLOR0 rather than the RDMA0 bypass.
+ *
+ * A MOUT sends its input to every output enabled in its MOUT_EN register
+ * and stalls until all of them take the data. So each route through a
+ * MOUT owns all of its outputs, and connecting it turns off the others: a
+ * bootloader that drives the panel through OVL0 -> RDMA0 -> DSI0 leaves
+ * OVL0's output to RDMA0 on, which no selector of this path takes.
  */
 static const struct mtk_mmsys_routes mmsys_mt6765_routing_table[] = {
 	MMSYS_ROUTE(OVL0, OVL_2L0,
-		    MT6765_DISP_OVL0_MOUT_EN, MT6765_OVL0_MOUT_EN_OVL0_2L,
+		    MT6765_DISP_OVL0_MOUT_EN, MT6765_OVL0_MOUT_EN_MASK,
 		    MT6765_OVL0_MOUT_EN_OVL0_2L),
 	MMSYS_ROUTE(OVL_2L0, RDMA0,
-		    MT6765_DISP_OVL0_2L_MOUT_EN, MT6765_OVL0_2L_MOUT_EN_DISP_PATH0,
+		    MT6765_DISP_OVL0_2L_MOUT_EN, MT6765_OVL0_2L_MOUT_EN_MASK,
 		    MT6765_OVL0_2L_MOUT_EN_DISP_PATH0),
 	MMSYS_ROUTE(OVL_2L0, RDMA0,
 		    MT6765_DISP_PATH0_SEL_IN, MT6765_DISP_PATH0_SEL_IN_MASK,
@@ -59,7 +68,7 @@ static const struct mtk_mmsys_routes mmsys_mt6765_routing_table[] = {
 		    MT6765_DISP_COLOR0_OUT_SEL_IN, MT6765_COLOR0_OUT_SEL_IN_MASK,
 		    MT6765_COLOR0_OUT_SEL_IN_COLOR0),
 	MMSYS_ROUTE(DITHER0, DSI0,
-		    MT6765_DISP_DITHER0_MOUT_EN, MT6765_DITHER0_MOUT_EN_DSI0,
+		    MT6765_DISP_DITHER0_MOUT_EN, MT6765_DITHER0_MOUT_EN_MASK,
 		    MT6765_DITHER0_MOUT_EN_DSI0),
 	MMSYS_ROUTE(DITHER0, DSI0,
 		    MT6765_DISP_DSI0_SEL_IN, MT6765_DSI0_SEL_IN_MASK,
