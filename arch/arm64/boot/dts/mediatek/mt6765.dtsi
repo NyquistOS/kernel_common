@@ -8,6 +8,7 @@
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/memory/mediatek,mt6765-memory-port.h>
+#include <dt-bindings/nvmem/mediatek,mt6765-efuse.h>
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/power/mt6765-power.h>
 #include <dt-bindings/reset/mediatek,mt6765-resets.h>
@@ -26,6 +27,71 @@
 		nvmem-cells = <&cpu_speedbin>;
 		nvmem-cell-names = "speed-bin";
 		status = "disabled";
+	};
+
+	/*
+	 * GPU operating points of each segment, as MediaTek's GPU frequency
+	 * driver sets them. Vcore comes from DVFSRC. opp-microwatt is
+	 * MediaTek's GPU power model: 1285 mW at 900 MHz and 0.9 V, scaled
+	 * by frequency and the square of the voltage, plus 71 mW of leakage.
+	 */
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-376000000 {
+			opp-hz = /bits/ 64 <376000000>;
+			opp-microvolt = <650000>;
+			opp-microwatt = <344000>;
+			opp-supported-hw = <(1 << MT6765_GPU_SEG_MT6762M)>;
+		};
+
+		opp-400000000 {
+			opp-hz = /bits/ 64 <400000000>;
+			opp-microvolt = <650000>;
+			opp-microwatt = <364000>;
+			opp-supported-hw = <((1 << MT6765_GPU_SEG_MT6762) |
+					     (1 << MT6765_GPU_SEG_MT6765) |
+					     (1 << MT6765_GPU_SEG_MT6765T) |
+					     (1 << MT6765_GPU_SEG_MT6762D))>;
+		};
+
+		opp-500000000 {
+			opp-hz = /bits/ 64 <500000000>;
+			opp-microvolt = <700000>;
+			opp-microwatt = <490000>;
+			opp-supported-hw = <((1 << MT6765_GPU_SEG_MT6762) |
+					     (1 << MT6765_GPU_SEG_MT6765) |
+					     (1 << MT6765_GPU_SEG_MT6765T) |
+					     (1 << MT6765_GPU_SEG_MT6762D))>;
+		};
+
+		opp-600000000 {
+			opp-hz = /bits/ 64 <600000000>;
+			opp-microvolt = <800000>;
+			opp-microwatt = <727000>;
+			opp-supported-hw = <(1 << MT6765_GPU_SEG_MT6762D)>;
+		};
+
+		opp-650000000 {
+			opp-hz = /bits/ 64 <650000000>;
+			opp-microvolt = <800000>;
+			opp-microwatt = <787000>;
+			opp-supported-hw = <(1 << MT6765_GPU_SEG_MT6762)>;
+		};
+
+		opp-680000000 {
+			opp-hz = /bits/ 64 <680000000>;
+			opp-microvolt = <800000>;
+			opp-microwatt = <817000>;
+			opp-supported-hw = <(1 << MT6765_GPU_SEG_MT6765)>;
+		};
+
+		opp-730000000 {
+			opp-hz = /bits/ 64 <730000000>;
+			opp-microvolt = <800000>;
+			opp-microwatt = <877000>;
+			opp-supported-hw = <(1 << MT6765_GPU_SEG_MT6765T)>;
+		};
 	};
 
 	cpus {
@@ -407,6 +473,22 @@
 			status = "disabled";
 		};
 
+		dvfsrc: system-controller@10012000 {
+			compatible = "mediatek,mt6765-dvfsrc";
+			reg = <0 0x10012000 0 0x1000>;
+
+			regulators {
+				compatible = "mediatek,mt6765-dvfsrc-regulator";
+
+				dvfsrc_vcore: dvfsrc-vcore {
+					regulator-name = "dvfsrc-vcore";
+					regulator-min-microvolt = <650000>;
+					regulator-max-microvolt = <800000>;
+					regulator-always-on;
+				};
+			};
+		};
+
 		systimer: timer@10017000 {
 			compatible = "mediatek,mt6765-timer";
 			reg = <0 0x10017000 0 0x1000>;
@@ -675,6 +757,10 @@
 			cpu_speedbin: cpu-speedbin@7e0 {
 				reg = <0x7e0 0x4>;
 			};
+
+			gpu_speedbin: gpu-speedbin@7e0 {
+				reg = <0x7e0 0x4>;
+			};
 		};
 
 		mipi_tx0: dsi-phy@11c80000 {
@@ -705,6 +791,24 @@
 				clock-names = "ref";
 				#phy-cells = <1>;
 			};
+		};
+
+		gpu: gpu@13000000 {
+			compatible = "mediatek,mt6765-gpu", "img,img-ge8320";
+			reg = <0 0x13000000 0 0x80000>,
+			      <0 0x13ffe000 0 0x1000>;
+			reg-names = "gpu", "mfgcfg";
+			interrupts = <GIC_SPI 259 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&topckgen CLK_TOP_MFG_SEL>,
+				 <&topckgen CLK_TOP_MFGPLL>,
+				 <&clk26m>;
+			clock-names = "mux", "main", "sub";
+			power-domains = <&spm MT6765_POWER_DOMAIN_MFG_CORE0>;
+			vcore-supply = <&dvfsrc_vcore>;
+			operating-points-v2 = <&gpu_opp_table>;
+			nvmem-cells = <&gpu_speedbin>;
+			nvmem-cell-names = "speed-bin";
+			#cooling-cells = <2>;
 		};
 
 		mmsys: syscon@14000000 {
@@ -925,7 +1029,8 @@
 						<&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
 						<&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
 						<&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
-						<&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+						<&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						<&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
