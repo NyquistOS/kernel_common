@@ -16,4 +16,15 @@
 /* The "cpu-speedbin" cell value for a segment, with or without the LY flag */
 #define MT6765_CPU_BIN(seg, ly)		(1 << (2 * (seg) + (ly)))
 
+/*
+ * GPU segments, decoded from the same fuse as the GPU frequency driver of
+ * the MediaTek BSP does. The "gpu-speedbin" cell value is 1 << segment, for
+ * opp-supported-hw.
+ */
+#define MT6765_GPU_SEG_MT6762M		0	/* 0x08, 0x0f */
+#define MT6765_GPU_SEG_MT6762		1	/* 0x01, 0x07, 0x09 */
+#define MT6765_GPU_SEG_MT6765		2	/* anything else */
+#define MT6765_GPU_SEG_MT6765T		3	/* 0x02, 0x05 */
+#define MT6765_GPU_SEG_MT6762D		4	/* 0x20 */
+
 #endif /* _DT_BINDINGS_NVMEM_MEDIATEK_MT6765_EFUSE_H */

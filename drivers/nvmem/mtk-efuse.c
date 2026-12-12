@@ -124,16 +124,56 @@ static int mt6765_efuse_cpu_speedbin_pp(void *context, const char *id,
 	return 0;
 }
 
+static unsigned int mt6765_gpu_segment(u8 segment)
+{
+	switch (segment) {
+	case 0x08:
+	case 0x0f:
+		return MT6765_GPU_SEG_MT6762M;
+	case 0x01:
+	case 0x07:
+	case 0x09:
+		return MT6765_GPU_SEG_MT6762;
+	case 0x02:
+	case 0x05:
+		return MT6765_GPU_SEG_MT6765T;
+	case 0x20:
+		return MT6765_GPU_SEG_MT6762D;
+	default:
+		return MT6765_GPU_SEG_MT6765;
+	}
+}
+
+static int mt6765_efuse_gpu_speedbin_pp(void *context, const char *id,
+					int index, unsigned int offset,
+					void *data, size_t bytes)
+{
+	u8 *buf = data;
+
+	if (offset != MT6765_CPU_SEGMENT || bytes != sizeof(u32))
+		return -EINVAL;
+
+	/* The segment is the low byte of its word */
+	put_unaligned_le32(BIT(mt6765_gpu_segment(buf[0])), buf);
+
+	return 0;
+}
+
 static void mt6765_efuse_fixup_dt_cell_info(struct nvmem_device *nvmem,
 					    struct nvmem_cell_info *cell)
 {
-	if (strcmp(cell->name, "cpu-speedbin") || cell->nbits ||
-	    cell->offset != MT6765_CPU_SEGMENT || cell->bytes != sizeof(u32))
+	if (cell->nbits || cell->offset != MT6765_CPU_SEGMENT ||
+	    cell->bytes != sizeof(u32))
 		return;
 
-	cell->offset = MT6765_FAB_INFO2;
-	cell->raw_len = MT6765_CPU_SEGMENT + sizeof(u32) - MT6765_FAB_INFO2;
-	cell->read_post_process = mt6765_efuse_cpu_speedbin_pp;
+	if (!strcmp(cell->name, "cpu-speedbin")) {
+		cell->offset = MT6765_FAB_INFO2;
+		cell->raw_len = MT6765_CPU_SEGMENT + sizeof(u32) -
+				MT6765_FAB_INFO2;
+		cell->read_post_process = mt6765_efuse_cpu_speedbin_pp;
+	} else if (!strcmp(cell->name, "gpu-speedbin")) {
+		cell->read_post_process = mt6765_efuse_gpu_speedbin_pp;
+	}
 }
 
 static int mtk_efuse_probe(struct platform_device *pdev)
