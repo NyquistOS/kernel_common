@@ -1906,6 +1906,7 @@ static int musb_gadget_stop(struct usb_gadget *g)
 	musb->is_active = 0;
 	musb->gadget_driver = NULL;
 	musb_platform_try_idle(musb, 0);
+	pm_relax(musb->controller);
 	spin_unlock_irqrestore(&musb->lock, flags);
 
 	/*
@@ -1935,6 +1936,7 @@ void musb_g_resume(struct musb *musb)
 	case OTG_STATE_B_WAIT_ACON:
 	case OTG_STATE_B_PERIPHERAL:
 		musb->is_active = 1;
+		pm_stay_awake(musb->controller);
 		if (musb->gadget_driver && musb->gadget_driver->resume) {
 			spin_unlock(&musb->lock);
 			musb->gadget_driver->resume(&musb->g);
@@ -1962,6 +1964,8 @@ void musb_g_suspend(struct musb *musb)
 		break;
 	case OTG_STATE_B_PERIPHERAL:
 		musb->is_suspended = 1;
+		/* The host has stopped using the bus, the system may sleep */
+		pm_relax(musb->controller);
 		if (musb->gadget_driver && musb->gadget_driver->suspend) {
 			spin_unlock(&musb->lock);
 			musb->gadget_driver->suspend(&musb->g);
@@ -1998,6 +2002,7 @@ void musb_g_disconnect(struct musb *musb)
 	(void) musb_gadget_vbus_draw(&musb->g, 0);
 
 	musb->g.speed = USB_SPEED_UNKNOWN;
+	pm_relax(musb->controller);
 	if (musb->gadget_driver && musb->gadget_driver->disconnect) {
 		spin_unlock(&musb->lock);
 		musb->gadget_driver->disconnect(&musb->g);
@@ -2056,6 +2061,13 @@ __acquires(musb->lock)
 	else if (devctl & MUSB_DEVCTL_HR)
 		musb_writeb(mbase, MUSB_DEVCTL, MUSB_DEVCTL_SESSION);
 
+
+	/*
+	 * A host is enumerating the gadget: keep the system awake while it
+	 * uses it, until it disconnects or suspends the bus. A charger never
+	 * resets the bus.
+	 */
+	pm_stay_awake(musb->controller);
 
 	/* what speed did we negotiate? */
 	power = musb_readb(mbase, MUSB_POWER);
