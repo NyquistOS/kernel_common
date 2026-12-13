@@ -111,6 +111,13 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 		return -EINVAL;
 	}
 
+	/*
+	 * No host can use the gadget any longer: let the system sleep even if
+	 * the controller saw no disconnect before the PHY went off.
+	 */
+	if (glue->role == USB_ROLE_DEVICE)
+		pm_relax(musb->controller);
+
 	glue->role = new_role;
 	phy_set_mode(glue->phy, glue->phy_mode);
 
