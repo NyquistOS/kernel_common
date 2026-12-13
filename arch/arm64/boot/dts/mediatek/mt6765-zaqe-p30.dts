@@ -82,7 +82,7 @@
 		pinctrl-0 = <&play_pause_pins>;
 
 		key-play-pause {
-			label = "Play/Pause";
+			label = "Play Pause";
 			gpios = <&pio 9 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_PLAYPAUSE>;
 			debounce-interval = <50>;
