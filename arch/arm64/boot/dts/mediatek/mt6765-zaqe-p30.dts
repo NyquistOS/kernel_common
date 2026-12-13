@@ -1207,7 +1207,7 @@
 		col-pins {
 			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>,
 				 <PINMUX_GPIO94__FUNC_KPCOL1>;
-			bias-pull-up;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_10>;
 			input-enable;
 		};
 	};
