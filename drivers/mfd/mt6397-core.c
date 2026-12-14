@@ -102,6 +102,11 @@ static const struct resource mt6328_keys_resources[] = {
 	DEFINE_RES_IRQ_NAMED(MT6328_IRQ_STATUS_HOMEKEY_R, "homekey_r"),
 };
 
+static const struct resource mt6357_fuel_gauge_resources[] = {
+	DEFINE_RES_IRQ_NAMED(MT6357_IRQ_FG_BAT0_H, "coulomb-high"),
+	DEFINE_RES_IRQ_NAMED(MT6357_IRQ_FG_BAT0_L, "coulomb-low"),
+};
+
 static const struct resource mt6357_keys_resources[] = {
 	DEFINE_RES_IRQ_NAMED(MT6357_IRQ_PWRKEY, "powerkey"),
 	DEFINE_RES_IRQ_NAMED(MT6357_IRQ_HOMEKEY, "homekey"),
@@ -179,6 +184,11 @@ static const struct mfd_cell mt6357_devs[] = {
 		.num_resources = ARRAY_SIZE(mt6357_keys_resources),
 		.resources = mt6357_keys_resources,
 		.of_compatible = "mediatek,mt6357-keys"
+	}, {
+		.name = "mt6357-fuel-gauge",
+		.num_resources = ARRAY_SIZE(mt6357_fuel_gauge_resources),
+		.resources = mt6357_fuel_gauge_resources,
+		.of_compatible = "mediatek,mt6357-fuel-gauge"
 	},
 };
 
