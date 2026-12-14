@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/mediatek,mt6357-fuel-gauge.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6357 PMIC fuel gauge
+
+maintainers:
+  - Iscle <albertiscle9@gmail.com>
+
+description:
+  The fuel gauge of the MT6357 PMIC measures the current through a sense
+  resistor in series with the battery and counts the charge that flows
+  through it. The battery voltage comes from the PMIC's auxiliary ADC,
+  and the battery temperature from a thermistor in the battery.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6357-fuel-gauge
+
+  io-channels:
+    minItems: 1
+    items:
+      - description: Battery voltage
+      - description: Battery temperature
+
+  io-channel-names:
+    minItems: 1
+    items:
+      - const: voltage
+      - const: temperature
+
+  nvmem-cells:
+    items:
+      - description:
+          A byte that keeps the state of charge while the battery stays
+          connected
+      - description:
+          A byte that keeps the capacity learnt for the battery while it
+          stays connected
+
+  nvmem-cell-names:
+    items:
+      - const: state-of-charge
+      - const: capacity
+
+  shunt-resistor-micro-ohms:
+    description: Value of the sense resistor in series with the battery
+
+  monitored-battery: true
+
+  power-supplies: true
+
+required:
+  - compatible
+  - io-channels
+  - io-channel-names
+  - shunt-resistor-micro-ohms
+  - monitored-battery
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
+
+    fuel-gauge {
+        compatible = "mediatek,mt6357-fuel-gauge";
+        io-channels = <&pmic_adc MT6357_AUXADC_BATADC>, <&battery_thermistor>;
+        io-channel-names = "voltage", "temperature";
+        nvmem-cells = <&fuel_gauge_soc>, <&fuel_gauge_capacity>;
+        nvmem-cell-names = "state-of-charge", "capacity";
+        shunt-resistor-micro-ohms = <10000>;
+        monitored-battery = <&battery>;
+        power-supplies = <&charger>;
+    };

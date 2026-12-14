@@ -80,6 +80,13 @@ properties:
     required:
       - compatible
 
+  fuel-gauge:
+    type: object
+    $ref: /schemas/power/supply/mediatek,mt6357-fuel-gauge.yaml
+    unevaluatedProperties: false
+    description:
+      MT6357 fuel gauge.
+
   keys:
     type: object
     $ref: /schemas/input/mediatek,pmic-keys.yaml
