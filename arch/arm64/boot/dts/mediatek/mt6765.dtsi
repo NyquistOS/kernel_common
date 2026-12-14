@@ -644,7 +644,8 @@
 		};
 
 		disp_pwm: pwm@1100e000 {
-			compatible = "mediatek,mt6765-disp-pwm";
+			compatible = "mediatek,mt6765-disp-pwm",
+				     "mediatek,mt8183-disp-pwm";
 			reg = <0 0x1100e000 0 0x1000>;
 			interrupts = <GIC_SPI 203 IRQ_TYPE_LEVEL_HIGH>;
 			#pwm-cells = <2>;
