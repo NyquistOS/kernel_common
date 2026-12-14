@@ -72,6 +72,11 @@ properties:
       compatible:
         const: mediatek,mt6357-rtc
       start-year: true
+      nvmem-layout:
+        $ref: /schemas/nvmem/layouts/nvmem-layout.yaml
+        description:
+          The upper bytes of the alarm hour and month registers, which keep
+          their value while the PMIC has power, in this order.
     required:
       - compatible
 
