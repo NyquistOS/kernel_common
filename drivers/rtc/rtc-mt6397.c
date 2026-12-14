@@ -4,11 +4,13 @@
 * Author: Tianping.Fang <tianping.fang@mediatek.com>
 */
 
+#include <linux/bitfield.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
 #include <linux/mfd/mt6397/core.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/nvmem-provider.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
@@ -35,6 +37,79 @@ static int mtk_rtc_write_trigger(struct mt6397_rtc *rtc)
 			"failed to write WRTGR: %d\n", ret);
 
 	return ret;
+}
+
+/*
+ * Bits 15:8 of some of the alarm registers are not part of the alarm.
+ * Like the rest of the RTC, they keep their value for as long as the
+ * PMIC has power, through every reboot and power-off, so firmware keeps
+ * state in them. The alarm code writes them back unchanged.
+ */
+#define MTK_RTC_SPARE_MASK	GENMASK(15, 8)
+
+static int mtk_rtc_spare_read(void *priv, unsigned int offset, void *val,
+			      size_t bytes)
+{
+	struct mt6397_rtc *rtc = priv;
+	u8 *buf = val;
+	unsigned int data;
+	size_t i;
+	int ret;
+
+	guard(mutex)(&rtc->lock);
+
+	for (i = 0; i < bytes; i++) {
+		ret = regmap_read(rtc->regmap, rtc->addr_base +
+				  rtc->data->spare_regs[offset + i], &data);
+		if (ret)
+			return ret;
+
+		buf[i] = FIELD_GET(MTK_RTC_SPARE_MASK, data);
+	}
+
+	return 0;
+}
+
+static int mtk_rtc_spare_write(void *priv, unsigned int offset, void *val,
+			       size_t bytes)
+{
+	struct mt6397_rtc *rtc = priv;
+	u8 *buf = val;
+	size_t i;
+	int ret;
+
+	guard(mutex)(&rtc->lock);
+
+	for (i = 0; i < bytes; i++) {
+		ret = regmap_update_bits(rtc->regmap, rtc->addr_base +
+					 rtc->data->spare_regs[offset + i],
+					 MTK_RTC_SPARE_MASK,
+					 FIELD_PREP(MTK_RTC_SPARE_MASK, buf[i]));
+		if (ret)
+			return ret;
+	}
+
+	return mtk_rtc_write_trigger(rtc);
+}
+
+static int mtk_rtc_register_spare(struct mt6397_rtc *rtc)
+{
+	struct nvmem_config config = {
+		.name = "mt6397-rtc-spare",
+		.id = NVMEM_DEVID_AUTO,
+		.type = NVMEM_TYPE_BATTERY_BACKED,
+		.word_size = 1,
+		.stride = 1,
+		.size = rtc->data->num_spare_regs,
+		.reg_read = mtk_rtc_spare_read,
+		.reg_write = mtk_rtc_spare_write,
+		.priv = rtc,
+	};
+
+	if (!rtc->data->num_spare_regs)
+		return 0;
+
+	return devm_rtc_nvmem_register(rtc->rtc_dev, &config);
 }
 
 static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
@@ -294,6 +369,10 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	rtc->rtc_dev->start_secs = mktime64(1968, 1, 2, 0, 0, 0);
 	rtc->rtc_dev->set_start_time = true;
 
+	ret = mtk_rtc_register_spare(rtc);
+	if (ret)
+		return ret;
+
 	return devm_rtc_register_device(rtc->rtc_dev);
 }
 
@@ -322,8 +401,19 @@ static int mt6397_rtc_resume(struct device *dev)
 static SIMPLE_DEV_PM_OPS(mt6397_pm_ops, mt6397_rtc_suspend,
 			mt6397_rtc_resume);
 
+/*
+ * MediaTek's firmware keeps the state of the fuel gauge in the upper bytes
+ * of the alarm hour and month registers.
+ */
+static const u16 mt6358_rtc_spare_regs[] = {
+	RTC_AL_SEC + RTC_OFFSET_HOUR * sizeof(u16),
+	RTC_AL_SEC + RTC_OFFSET_MTH * sizeof(u16),
+};
+
 static const struct mtk_rtc_data mt6358_rtc_data = {
 	.wrtgr = RTC_WRTGR_MT6358,
+	.spare_regs = mt6358_rtc_spare_regs,
+	.num_spare_regs = ARRAY_SIZE(mt6358_rtc_spare_regs),
 };
 
 static const struct mtk_rtc_data mt6397_rtc_data = {

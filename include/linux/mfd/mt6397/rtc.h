@@ -65,6 +65,8 @@
 
 struct mtk_rtc_data {
 	u32                     wrtgr;
+	const u16               *spare_regs;
+	unsigned int            num_spare_regs;
 };
 
 struct mt6397_rtc {
