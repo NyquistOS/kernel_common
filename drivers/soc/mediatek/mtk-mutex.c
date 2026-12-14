@@ -299,6 +299,7 @@
 #define MT6765_MUTEX_MOD_DISP_CCORR		12
 #define MT6765_MUTEX_MOD_DISP_COLOR		11
 #define MT6765_MUTEX_MOD_DISP_DITHER		15
+#define MT6765_MUTEX_MOD_DISP_DSI0		16
 #define MT6765_MUTEX_MOD_DISP_GAMMA		14
 #define MT6765_MUTEX_MOD_DISP_OVL0		7
 #define MT6765_MUTEX_MOD_DISP_OVL0_2L		8
@@ -367,6 +368,11 @@ struct mtk_mutex_data {
 	const u16 mutex_mod1_reg;
 	const u16 mutex_sof_reg;
 	const bool no_clk;
+	/*
+	 * The display interface is one of the mutex's modules as well as its
+	 * start of frame source: its bit in mutex_mod must be set too.
+	 */
+	const bool intf_in_mod;
 };
 
 struct mtk_mutex_ctx {
@@ -413,6 +419,7 @@ static const u8 mt6765_mutex_mod[DDP_COMPONENT_ID_MAX] = {
 	[DDP_COMPONENT_CCORR] = MT6765_MUTEX_MOD_DISP_CCORR,
 	[DDP_COMPONENT_COLOR0] = MT6765_MUTEX_MOD_DISP_COLOR,
 	[DDP_COMPONENT_DITHER0] = MT6765_MUTEX_MOD_DISP_DITHER,
+	[DDP_COMPONENT_DSI0] = MT6765_MUTEX_MOD_DISP_DSI0,
 	[DDP_COMPONENT_GAMMA] = MT6765_MUTEX_MOD_DISP_GAMMA,
 	[DDP_COMPONENT_OVL0] = MT6765_MUTEX_MOD_DISP_OVL0,
 	[DDP_COMPONENT_OVL_2L0] = MT6765_MUTEX_MOD_DISP_OVL0_2L,
@@ -776,6 +783,7 @@ static const struct mtk_mutex_data mt6765_mutex_driver_data = {
 	.mutex_mod_reg = MT8183_MUTEX0_MOD0,
 	.mutex_sof_reg = MT8183_MUTEX0_SOF0,
 	.no_clk = true,
+	.intf_in_mod = true,
 };
 
 static const struct mtk_mutex_data mt6795_mutex_driver_data = {
@@ -978,6 +986,8 @@ void mtk_mutex_add_comp(struct mtk_mutex *mutex,
 	writel_relaxed(mtx->data->mutex_sof[sof_id],
 		       mtx->regs +
 		       DISP_REG_MUTEX_SOF(mtx->data->mutex_sof_reg, mutex->id));
+	if (mtx->data->intf_in_mod)
+		mtk_mutex_update_mod(mtx, mutex, id, true);
 }
 EXPORT_SYMBOL_GPL(mtk_mutex_add_comp);
 
@@ -1002,6 +1012,8 @@ void mtk_mutex_remove_comp(struct mtk_mutex *mutex,
 			       mtx->regs +
 			       DISP_REG_MUTEX_SOF(mtx->data->mutex_sof_reg,
 						  mutex->id));
+		if (mtx->data->intf_in_mod)
+			mtk_mutex_update_mod(mtx, mutex, id, false);
 		break;
 	default:
 		mtk_mutex_update_mod(mtx, mutex, id, false);
