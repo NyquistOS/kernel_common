@@ -198,41 +198,64 @@ static void power_supply_deferred_register_work(struct work_struct *work)
 }
 
 #ifdef CONFIG_OF
-static int __power_supply_populate_supplied_from(struct power_supply *epsy,
-						 void *data)
+struct psy_supplied_from_data {
+	struct power_supply *psy;
+	int size;
+};
+
+/* Whether a supply is on one of the nodes that "power-supplies" refers to */
+static bool power_supply_is_listed_supplier(struct power_supply *psy,
+					    struct power_supply *epsy)
 {
-	struct power_supply *psy = data;
 	struct fwnode_handle *np;
+	bool found = false;
 	int i = 0;
 
-	do {
+	if (!epsy->dev.fwnode)
+		return false;
+
+	while (!found) {
 		np = fwnode_find_reference(psy->dev.fwnode, "power-supplies", i++);
 		if (IS_ERR(np))
 			break;
 
-		if (np == epsy->dev.fwnode) {
-			dev_dbg(&psy->dev, "%s: Found supply : %s\n",
-				psy->desc->name, epsy->desc->name);
-			psy->supplied_from[i-1] = (char *)epsy->desc->name;
-			psy->num_supplies++;
-			fwnode_handle_put(np);
-			break;
-		}
+		found = np == epsy->dev.fwnode;
 		fwnode_handle_put(np);
-	} while (true);
+	}
+
+	return found;
+}
+
+static int __power_supply_count_supplied_from(struct power_supply *epsy,
+					      void *data)
+{
+	struct psy_supplied_from_data *sfd = data;
+
+	if (power_supply_is_listed_supplier(sfd->psy, epsy))
+		sfd->size++;
 
 	return 0;
 }
 
-static int power_supply_populate_supplied_from(struct power_supply *psy)
+/*
+ * A device may register several supplies on its node, so a reference may
+ * name more than one supplier: each of them takes an entry of its own.
+ */
+static int __power_supply_populate_supplied_from(struct power_supply *epsy,
+						 void *data)
 {
-	int error;
+	struct psy_supplied_from_data *sfd = data;
+	struct power_supply *psy = sfd->psy;
 
-	error = power_supply_for_each_psy(psy, __power_supply_populate_supplied_from);
+	if (psy->num_supplies >= sfd->size ||
+	    !power_supply_is_listed_supplier(psy, epsy))
+		return 0;
 
-	dev_dbg(&psy->dev, "%s %d\n", __func__, error);
+	dev_dbg(&psy->dev, "%s: Found supply : %s\n",
+		psy->desc->name, epsy->desc->name);
+	psy->supplied_from[psy->num_supplies++] = (char *)epsy->desc->name;
 
-	return error;
+	return 0;
 }
 
 static int  __power_supply_find_supply_from_node(struct power_supply *epsy,
@@ -268,8 +291,9 @@ static int power_supply_find_supply_from_fwnode(struct fwnode_handle *supply_nod
 
 static int power_supply_check_supplies(struct power_supply *psy)
 {
+	struct psy_supplied_from_data sfd = { .psy = psy };
 	struct fwnode_handle *np;
-	int cnt = 0;
+	int cnt = 0, ret;
 
 	/* If there is already a list honor it */
 	if (psy->supplied_from && psy->num_supplies > 0)
@@ -280,8 +304,6 @@ static int power_supply_check_supplies(struct power_supply *psy)
 		return 0;
 
 	do {
-		int ret;
-
 		np = fwnode_find_reference(psy->dev.fwnode, "power-supplies", cnt++);
 		if (IS_ERR(np))
 			break;
@@ -299,19 +321,19 @@ static int power_supply_check_supplies(struct power_supply *psy)
 	if (cnt == 1)
 		return 0;
 
-	/* All supplies found, allocate char ** array for filling */
-	psy->supplied_from = devm_kzalloc(&psy->dev, sizeof(*psy->supplied_from),
+	/* All supplies found: count them, as a node may have several */
+	ret = power_supply_for_each_psy(&sfd, __power_supply_count_supplied_from);
+	if (ret)
+		return ret;
+
+	psy->supplied_from = devm_kcalloc(&psy->dev, sfd.size,
+					  sizeof(*psy->supplied_from),
 					  GFP_KERNEL);
 	if (!psy->supplied_from)
 		return -ENOMEM;
 
-	*psy->supplied_from = devm_kcalloc(&psy->dev,
-					   cnt - 1, sizeof(**psy->supplied_from),
-					   GFP_KERNEL);
-	if (!*psy->supplied_from)
-		return -ENOMEM;
-
-	return power_supply_populate_supplied_from(psy);
+	return power_supply_for_each_psy(&sfd,
+					 __power_supply_populate_supplied_from);
 }
 #else
 static int power_supply_check_supplies(struct power_supply *psy)
