@@ -211,11 +211,19 @@ static irqreturn_t mtk_pmic_keys_irq_handler_thread(int irq, void *data)
 	struct mtk_pmic_keys_info *info = data;
 	u32 key_deb, pressed;
 
-	regmap_read(info->keys->regmap, info->regs->deb_reg, &key_deb);
-
-	key_deb &= info->regs->deb_mask;
-
-	pressed = !key_deb;
+	if (info->irq_r > 0) {
+		/*
+		 * The key has an interrupt for each edge: which one came
+		 * says what happened. Its debounced state may already have
+		 * moved on by the time this runs, as after a press that wakes
+		 * the system up, which would lose the press or the release.
+		 */
+		pressed = irq == info->irq;
+	} else {
+		regmap_read(info->keys->regmap, info->regs->deb_reg, &key_deb);
+		key_deb &= info->regs->deb_mask;
+		pressed = !key_deb;
+	}
 
 	input_report_key(info->keys->input_dev, info->keycode, pressed);
 	input_sync(info->keys->input_dev);
