@@ -1403,12 +1403,19 @@ static int mtk_i2c_probe(struct platform_device *pdev)
 	i2c->adap.quirks = i2c->dev_comp->quirks;
 	i2c->adap.timeout = 2 * HZ;
 	i2c->adap.retries = 1;
-	i2c->adap.bus_regulator = devm_regulator_get_optional(&pdev->dev, "vbus");
-	if (IS_ERR(i2c->adap.bus_regulator)) {
-		if (PTR_ERR(i2c->adap.bus_regulator) == -ENODEV)
-			i2c->adap.bus_regulator = NULL;
-		else
-			return PTR_ERR(i2c->adap.bus_regulator);
+	/*
+	 * The bus supply is the controller's own vbus-supply. Look for it
+	 * there only: the regulator core also searches the child nodes, where
+	 * it would take a client's vbus-supply for the bus's, such as that of
+	 * a USB Type-C port controller. That supply can be a regulator of a
+	 * device on this very bus, which then waits for itself forever.
+	 */
+	if (of_property_present(pdev->dev.of_node, "vbus-supply")) {
+		i2c->adap.bus_regulator = devm_regulator_get(&pdev->dev, "vbus");
+		if (IS_ERR(i2c->adap.bus_regulator))
+			return dev_err_probe(&pdev->dev,
+					     PTR_ERR(i2c->adap.bus_regulator),
+					     "failed to get the bus supply\n");
 	}
 
 	ret = mtk_i2c_parse_dt(pdev->dev.of_node, i2c);
