@@ -1651,18 +1651,16 @@ static int bq256xx_power_supply_init(struct bq256xx_device *bq,
 	bq->charger = devm_power_supply_register(bq->dev,
 						 &bq256xx_power_supply_desc,
 						 psy_cfg);
-	if (IS_ERR(bq->charger)) {
-		dev_err(dev, "power supply register charger failed\n");
-		return PTR_ERR(bq->charger);
-	}
+	if (IS_ERR(bq->charger))
+		return dev_err_probe(dev, PTR_ERR(bq->charger),
+				     "power supply register charger failed\n");
 
 	bq->battery = devm_power_supply_register(bq->dev,
 						      &bq256xx_battery_desc,
 						      psy_cfg);
-	if (IS_ERR(bq->battery)) {
-		dev_err(dev, "power supply register battery failed\n");
-		return PTR_ERR(bq->battery);
-	}
+	if (IS_ERR(bq->battery))
+		return dev_err_probe(dev, PTR_ERR(bq->battery),
+				     "power supply register battery failed\n");
 	return 0;
 }
 
@@ -1857,10 +1855,8 @@ static int bq256xx_probe(struct i2c_client *client)
 	}
 
 	ret = bq256xx_power_supply_init(bq, &psy_cfg, dev);
-	if (ret) {
-		dev_err(dev, "Failed to register power supply\n");
+	if (ret)
 		return ret;
-	}
 
 	if (client->irq) {
 		ret = devm_request_threaded_irq(dev, client->irq, NULL,
