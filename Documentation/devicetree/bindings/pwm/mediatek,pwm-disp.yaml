@@ -18,7 +18,6 @@ properties:
       - enum:
           - mediatek,mt2701-disp-pwm
           - mediatek,mt6595-disp-pwm
-          - mediatek,mt6765-disp-pwm
           - mediatek,mt8173-disp-pwm
           - mediatek,mt8183-disp-pwm
       - items:
@@ -28,6 +27,7 @@ properties:
           - const: mediatek,mt8173-disp-pwm
       - items:
           - enum:
+              - mediatek,mt6765-disp-pwm
               - mediatek,mt6893-disp-pwm
               - mediatek,mt8186-disp-pwm
               - mediatek,mt8188-disp-pwm
