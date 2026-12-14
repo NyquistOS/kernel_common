@@ -4,6 +4,7 @@
  * Copyright (c) 2023 BayLibre Inc.
  */
 
+#include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
 #include <dt-bindings/input/input.h>
 
 &pwrap {
@@ -257,6 +258,29 @@
 
 		rtc {
 			compatible = "mediatek,mt6357-rtc";
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				fuel_gauge_capacity: capacity@0 {
+					reg = <0 1>;
+				};
+
+				fuel_gauge_soc: state-of-charge@1 {
+					reg = <1 1>;
+				};
+			};
+		};
+
+		fuel_gauge: fuel-gauge {
+			compatible = "mediatek,mt6357-fuel-gauge";
+			io-channels = <&pmic_adc MT6357_AUXADC_BATADC>;
+			io-channel-names = "voltage";
+			nvmem-cells = <&fuel_gauge_soc>, <&fuel_gauge_capacity>;
+			nvmem-cell-names = "state-of-charge", "capacity";
+			status = "disabled";
 		};
 
 		mt6357keys: keys {
