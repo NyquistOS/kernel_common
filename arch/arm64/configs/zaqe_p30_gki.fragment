@@ -154,3 +154,8 @@ CONFIG_CHARGER_BQ256XX=m
 # the GPU requests its voltage from
 CONFIG_MTK_DVFSRC=m
 CONFIG_REGULATOR_MTK_DVFSRC=m
+
+# CONNSYS: the core of the connectivity subsystem (power, firmware, BTIF,
+# WMT) and its Bluetooth driver
+CONFIG_MTK_CONNSYS=m
+CONFIG_BT_MTKCONNSYS=m
