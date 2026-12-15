@@ -454,6 +454,15 @@ static int mt7615_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 	bool band = phy != &dev->phy;
 	int ret = 0;
 
+	/*
+	 * A reset of the SoC took the WMAC down and parked the TX worker:
+	 * mac80211 sets the channel again when it restarts the device.
+	 */
+	if (test_bit(MT76_STATE_POWER_OFF, &dev->mphy.state) &&
+	    test_bit(MT76_MCU_RESET, &dev->mphy.state))
+		changed &= ~(IEEE80211_CONF_CHANGE_CHANNEL |
+			     IEEE80211_CONF_CHANGE_POWER);
+
 	if (changed & (IEEE80211_CONF_CHANGE_CHANNEL |
 		       IEEE80211_CONF_CHANGE_POWER)) {
 #ifdef CONFIG_NL80211_TESTMODE

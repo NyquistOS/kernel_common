@@ -141,12 +141,18 @@ static u32 __mt7615_reg_addr(struct mt7615_dev *dev, u32 addr)
 
 /*
  * An SoC WMAC whose power domain is off does not answer on the bus: an
- * access would stall the interconnect, so refuse it instead.
+ * access would stall the interconnect, so refuse it instead. A reset of
+ * the SoC takes the power away under mac80211, which keeps calling in
+ * until it restarts the device.
  */
 static bool mt7615_reg_powered(struct mt7615_dev *dev, u32 offset)
 {
-	return !WARN_ONCE(test_bit(MT76_STATE_POWER_OFF, &dev->mphy.state),
-			  "register 0x%x accessed while powered off\n", offset);
+	if (!test_bit(MT76_STATE_POWER_OFF, &dev->mphy.state))
+		return true;
+
+	WARN_ONCE(!test_bit(MT76_MCU_RESET, &dev->mphy.state),
+		  "register 0x%x accessed while powered off\n", offset);
+	return false;
 }
 
 static u32 mt7615_rr(struct mt76_dev *mdev, u32 offset)

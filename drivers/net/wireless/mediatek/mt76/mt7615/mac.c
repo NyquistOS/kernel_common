@@ -2078,6 +2078,10 @@ void mt7615_mac_work(struct work_struct *work)
 
 	mt7615_mutex_acquire(phy->dev);
 
+	/* a reset of the SoC took the WMAC down, mac80211 restarts it */
+	if (test_bit(MT76_STATE_POWER_OFF, &phy->dev->mphy.state))
+		goto out;
+
 	mt7615_update_survey(phy->dev);
 	if (++mphy->mac_work_count == 5) {
 		mphy->mac_work_count = 0;
@@ -2086,6 +2090,7 @@ void mt7615_mac_work(struct work_struct *work)
 		mt7615_mac_scs_check(phy);
 	}
 
+out:
 	mt7615_mutex_release(phy->dev);
 
 	mt76_tx_status_check(mphy->dev, false);

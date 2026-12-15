@@ -606,6 +606,7 @@ static int mt6765_hw_up(struct mt6765_wmac *wmac)
 		return -EBUSY;
 
 	clear_bit(MT76_STATE_POWER_OFF, &dev->mphy.state);
+	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
 
 	ret = mt6765_drv_own(dev);
 	if (ret)
@@ -779,6 +780,27 @@ static void mt6765_stop(struct ieee80211_hw *hw, bool suspend)
 	mt6765_power_down(wmac);
 }
 
+/*
+ * mac80211 adds its interfaces and stations again when it restarts the
+ * device: forget those of before the reset, and the channel the firmware
+ * held for one of them.
+ */
+static void mt6765_reset_state(struct mt7615_dev *dev)
+{
+	struct mt7615_phy *phy = &dev->phy;
+
+	timer_delete_sync(&phy->roc_timer);
+	cancel_work_sync(&phy->roc_work);
+
+	mutex_lock(&dev->mt76.mutex);
+	phy->roc_join = false;
+	clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+	dev->omac_mask = 0;
+	phy->omac_mask = 0;
+	mt76_reset_device(&dev->mt76);
+	mutex_unlock(&dev->mt76.mutex);
+}
+
 static void mt6765_reset_work(struct work_struct *work)
 {
 	struct mt6765_wmac *wmac = container_of(work, struct mt6765_wmac,
@@ -803,8 +825,10 @@ static void mt6765_reset_work(struct work_struct *work)
 		mt6765_power_down(wmac);
 
 	/* mac80211 starts the device again and replays its state */
-	if (restart)
+	if (restart) {
+		mt6765_reset_state(dev);
 		ieee80211_restart_hw(mt76_hw(dev));
+	}
 }
 
 static int mt6765_reset_event(struct notifier_block *nb, unsigned long event,
@@ -817,14 +841,16 @@ static int mt6765_reset_event(struct notifier_block *nb, unsigned long event,
 	switch (event) {
 	case MTK_CONNSYS_EVENT_RESET_START:
 		dev_warn(wmac->pdev, "CONNSYS reset\n");
-		/* commands waiting for an answer give up */
+		/*
+		 * Commands waiting for an answer give up, and until the
+		 * firmware runs again, new ones fail at once.
+		 */
 		set_bit(MT76_MCU_RESET, &dev->mphy.state);
 		wake_up(&dev->mt76.mcu.wait);
 
 		mutex_lock(&wmac->lock);
 		wmac->in_reset = true;
 		mt6765_hw_down(wmac);
-		clear_bit(MT76_MCU_RESET, &dev->mphy.state);
 		mutex_unlock(&wmac->lock);
 		break;
 	case MTK_CONNSYS_EVENT_RESET_DONE:
