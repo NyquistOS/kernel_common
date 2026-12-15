@@ -529,7 +529,8 @@ mt7615_mcu_roc_event(struct mt7615_dev *dev, struct sk_buff *skb)
 		mphy = &dev->mt76.phy;
 
 	/* a channel held for a connection is no remain-on-channel */
-	if (event->req_type != MT7615_ROC_REQ_JOIN)
+	if (event->req_type != MT7615_ROC_REQ_JOIN &&
+	    event->req_type != MT7615_ROC_REQ_GO_START_BSS)
 		ieee80211_ready_on_channel(mphy->hw);
 
 	phy = mphy->priv;
@@ -1277,8 +1278,92 @@ static const struct mt7615_mcu_ops uni_update_ops = {
  * The MT6765 firmware takes the extended device, BSS and station records,
  * and runs power save by itself like the other offload firmware.
  */
+/*
+ * CMD_UPDATE_BEACON_CONTENT: the channel manager firmware composes the
+ * beacon itself, from the capabilities and the elements of the mac80211
+ * template. It fills in the TIM, in the room the BSP's own template leaves
+ * for it: a partial virtual bitmap for 27 stations.
+ */
+#define MT6765_BCN_IE_UPDATE_ALL	1
+#define MT6765_BCN_IE_DELETE_ALL	2
+#define MT6765_BCN_MAX_IE_LEN		600
+#define MT6765_BCN_TIM_PVB_LEN		4
+
+static int
+mt6765_mcu_add_beacon(struct mt7615_dev *dev, struct ieee80211_hw *hw,
+		      struct ieee80211_vif *vif, bool enable)
+{
+	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
+	struct {
+		u8 method;
+		u8 bss_idx;
+		u8 rsv[2];
+		__le16 capab;
+		__le16 ie_len;
+		u8 ie[MT6765_BCN_MAX_IE_LEN];
+	} __packed *req;
+	const struct element *elem;
+	struct ieee80211_mgmt *mgmt;
+	struct sk_buff *skb;
+	int len, ie_len = 0, ret;
+	const u8 *ies;
+
+	req = kzalloc(sizeof(*req), GFP_KERNEL);
+	if (!req)
+		return -ENOMEM;
+
+	req->bss_idx = mvif->mt76.idx;
+	if (!enable) {
+		req->method = MT6765_BCN_IE_DELETE_ALL;
+		len = offsetof(typeof(*req), ie_len);
+		goto send;
+	}
+
+	skb = ieee80211_beacon_get_template(hw, vif, NULL, 0);
+	if (!skb) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	mgmt = (struct ieee80211_mgmt *)skb->data;
+	ies = mgmt->u.beacon.variable;
+	for_each_element(elem, ies, skb_tail_pointer(skb) - ies) {
+		int size = elem->id == WLAN_EID_TIM ?
+			   2 + 3 + MT6765_BCN_TIM_PVB_LEN : 2 + elem->datalen;
+
+		if (ie_len + size > MT6765_BCN_MAX_IE_LEN) {
+			dev_err(dev->mt76.dev, "beacon elements too long\n");
+			dev_kfree_skb(skb);
+			ret = -EINVAL;
+			goto out;
+		}
+
+		if (elem->id == WLAN_EID_TIM) {
+			/* DTIM count and bitmap control: the firmware's */
+			req->ie[ie_len] = WLAN_EID_TIM;
+			req->ie[ie_len + 1] = 3 + MT6765_BCN_TIM_PVB_LEN;
+			req->ie[ie_len + 3] = vif->bss_conf.dtim_period;
+		} else {
+			memcpy(req->ie + ie_len, elem, size);
+		}
+		ie_len += size;
+	}
+
+	req->method = MT6765_BCN_IE_UPDATE_ALL;
+	req->capab = mgmt->u.beacon.capab_info;
+	req->ie_len = cpu_to_le16(ie_len);
+	len = offsetof(typeof(*req), ie) + ie_len;
+	dev_kfree_skb(skb);
+send:
+	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(UPDATE_BEACON_CONTENT),
+				req, len, false);
+out:
+	kfree(req);
+	return ret;
+}
+
 static const struct mt7615_mcu_ops mt6765_update_ops = {
-	.add_beacon_offload = mt7615_mcu_add_beacon_offload,
+	.add_beacon_offload = mt6765_mcu_add_beacon,
 	.set_pm_state = mt7615_mcu_uni_ctrl_pm_state,
 	.add_dev_info = mt7615_mcu_add_dev,
 	.add_bss_info = mt7615_mcu_add_bss,
@@ -2749,8 +2834,8 @@ int mt7615_mcu_set_bss_pm(struct mt7615_dev *dev, struct ieee80211_vif *vif,
 
 /*
  * CMD_SET_BSS_INFO of the channel manager firmware: the connection state
- * and the operating channel of a station BSS. A connected BSS keeps its
- * channel, a disconnected one is held absent and its frames wait.
+ * and the operating channel of a station or AP BSS. A connected BSS keeps
+ * its channel, a disconnected one is held absent and its frames wait.
  */
 struct mt7615_bss_rlm_param {
 	u8 bss_idx;
@@ -2777,7 +2862,7 @@ struct mt7615_bss_rlm_param {
 struct mt7615_bss_info_req {
 	u8 bss_idx;
 	u8 conn_state;		/* 0: connected, 1: disconnected */
-	u8 op_mode;		/* 0: infrastructure */
+	u8 op_mode;		/* 0: infrastructure, 2: AP */
 	u8 ssid_len;
 	u8 ssid[IEEE80211_MAX_SSID_LEN];
 	u8 bssid[ETH_ALEN];
@@ -2872,9 +2957,14 @@ int mt7615_mcu_set_bss_conn(struct mt7615_phy *phy, struct ieee80211_vif *vif)
 	struct ieee80211_supported_band *sband;
 	struct mt7615_dev *dev = phy->dev;
 	u8 nss = hweight8(phy->mt76->antenna_mask);
+	bool ap = vif->type == NL80211_IFTYPE_AP;
+	bool connected = ap ? conf->enable_beacon : vif->cfg.assoc;
 	struct mt7615_bss_info_req req = {
 		.bss_idx = mvif->mt76.idx,
-		.conn_state = !vif->cfg.assoc,
+		.conn_state = !connected,
+		.op_mode = ap ? 2 : 0,
+		.ap_mode = ap && !vif->p2p,
+		.hidden_ssid = ap && conf->hidden_ssid,
 		.ssid_len = vif->cfg.ssid_len,
 		.qos = conf->qos,
 		.ap_sta_idx = 0xff,
@@ -2904,7 +2994,7 @@ int mt7615_mcu_set_bss_conn(struct mt7615_phy *phy, struct ieee80211_vif *vif)
 
 	BUILD_BUG_ON(sizeof(req) != 116);
 
-	if (vif->type != NL80211_IFTYPE_STATION)
+	if (vif->type != NL80211_IFTYPE_STATION && !ap)
 		return 0;
 
 	sband = phy->mt76->hw->wiphy->bands[band];
@@ -2941,6 +3031,36 @@ int mt7615_mcu_set_bss_conn(struct mt7615_phy *phy, struct ieee80211_vif *vif)
 		break;
 	}
 
+	if (ap) {
+		u16 ops = mt7615_mcu_rate_set(sband,
+					      GENMASK(sband->n_bitrates - 1, 0),
+					      NULL);
+
+		/* a P2P group leaves out the CCK rates */
+		if (band != NL80211_BAND_2GHZ) {
+			req.nonht_phy = MT7615_PHY_OFDM;
+			req.phy_types = BIT(MT7615_PHY_OFDM);
+		} else if (vif->p2p) {
+			ops &= GENMASK(13, 6);
+			req.nonht_phy = MT7615_PHY_ERP_P2P;
+			req.phy_types = BIT(MT7615_PHY_ERP);
+		} else {
+			req.nonht_phy = MT7615_PHY_ERP;
+			req.phy_types = BIT(MT7615_PHY_HR_DSSS) |
+					BIT(MT7615_PHY_ERP);
+		}
+		if (chandef->width != NL80211_CHAN_WIDTH_20_NOHT)
+			req.phy_types |= BIT(MT7615_PHY_HT);
+		if (band != NL80211_BAND_2GHZ &&
+		    sband->vht_cap.vht_supported &&
+		    chandef->width != NL80211_CHAN_WIDTH_20_NOHT)
+			req.phy_types |= BIT(MT7615_PHY_VHT);
+		req.op_rates = cpu_to_le16(ops);
+
+		return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_BSS_INFO),
+					 &req, sizeof(req), false);
+	}
+
 	rcu_read_lock();
 	sta = vif->cfg.assoc ? ieee80211_find_sta(vif, conf->bssid) : NULL;
 	if (sta) {
@@ -2971,6 +3091,72 @@ int mt7615_mcu_set_bss_conn(struct mt7615_phy *phy, struct ieee80211_vif *vif)
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_BSS_INFO), &req,
 				 sizeof(req), false);
+}
+
+/*
+ * CMD_BSS_ACTIVATE_CTRL: the channel manager firmware sets up its own state
+ * of a BSS, its power management among it, only for a BSS that the host
+ * activates with this command. A soft AP is on its P2P network.
+ */
+int mt7615_mcu_set_bss_activate(struct mt7615_dev *dev,
+				struct ieee80211_vif *vif, bool enable)
+{
+	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
+	struct {
+		u8 bss_idx;
+		u8 active;
+		u8 network_type;	/* 0: AIS, 1: P2P */
+		u8 omac_idx;
+		u8 addr[ETH_ALEN];
+		u8 bmc_wlan_idx;
+		u8 rsv;
+	} __packed req = {
+		.bss_idx = mvif->mt76.idx,
+		.active = enable,
+		.network_type = vif->p2p || vif->type == NL80211_IFTYPE_AP,
+		.omac_idx = mvif->mt76.omac_idx,
+		.bmc_wlan_idx = mvif->sta.wcid.idx,
+	};
+
+	ether_addr_copy(req.addr, vif->addr);
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(BSS_ACTIVATE_CTRL),
+				 &req, sizeof(req), false);
+}
+
+/*
+ * Tell the power management of the channel manager firmware that an AP BSS
+ * has started beaconing (CMD_INDICATE_PM_BSS_CREATED) or has stopped
+ * (CMD_INDICATE_PM_BSS_ABORT).
+ */
+int mt7615_mcu_set_bss_created(struct mt7615_dev *dev,
+			       struct ieee80211_vif *vif, bool enable)
+{
+	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
+	struct {
+		u8 bss_idx;
+		u8 dtim_period;
+		__le16 bcn_interval;
+		__le16 atim_window;
+		u8 rsv[2];
+	} __packed req = {
+		.bss_idx = mvif->mt76.idx,
+		.dtim_period = vif->bss_conf.dtim_period,
+		.bcn_interval = cpu_to_le16(vif->bss_conf.beacon_int),
+	};
+	struct {
+		u8 bss_idx;
+		u8 rsv[3];
+	} __packed req_abort = {
+		.bss_idx = mvif->mt76.idx,
+	};
+
+	if (!enable)
+		return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_BSS_ABORT),
+					 &req_abort, sizeof(req_abort), false);
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_BSS_CREATED),
+				 &req, sizeof(req), false);
 }
 
 int mt7615_mcu_set_roc(struct mt7615_phy *phy, struct ieee80211_vif *vif,

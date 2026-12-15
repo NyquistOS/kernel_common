@@ -583,9 +583,14 @@ enum {
 	MT7615_ROC_REQ_JOIN,
 	MT7615_ROC_REQ_P2P_LISTEN,
 	MT7615_ROC_REQ_OFFCHANNEL_TX,
+	MT7615_ROC_REQ_GO_START_BSS,
 };
 
 int mt7615_mcu_set_bss_conn(struct mt7615_phy *phy, struct ieee80211_vif *vif);
+int mt7615_mcu_set_bss_activate(struct mt7615_dev *dev,
+				struct ieee80211_vif *vif, bool enable);
+int mt7615_mcu_set_bss_created(struct mt7615_dev *dev,
+			       struct ieee80211_vif *vif, bool enable);
 int mt7615_mcu_set_roc(struct mt7615_phy *phy, struct ieee80211_vif *vif,
 		       struct ieee80211_channel *chan, int duration,
 		       u8 req_type);

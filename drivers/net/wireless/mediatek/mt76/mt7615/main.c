@@ -136,6 +136,18 @@ static inline int get_free_idx(u32 mask, u8 start, u8 end)
 	return ffs(~mask & GENMASK(end, start));
 }
 
+/*
+ * The channel manager firmware has an AP BSS from CMD_BSS_ACTIVATE_CTRL and
+ * CMD_SET_BSS_INFO, as the vendor driver sets it up: one that also comes
+ * through BSS_INFO_UPDATE takes its power management down at the first
+ * beacon.
+ */
+static bool mt7615_ext_bss_info(struct mt7615_dev *dev,
+				struct ieee80211_vif *vif)
+{
+	return !mt7615_firmware_cnm(dev) || vif->type != NL80211_IFTYPE_AP;
+}
+
 static int get_omac_idx(enum nl80211_iftype type, u64 mask)
 {
 	int i;
@@ -246,6 +258,8 @@ static int mt7615_add_interface(struct ieee80211_hw *hw,
 	}
 
 	ret = mt7615_mcu_add_dev_info(phy, vif, true);
+	if (!ret && mt7615_firmware_cnm(dev))
+		ret = mt7615_mcu_set_bss_activate(dev, vif, true);
 out:
 	mt7615_mutex_release(dev);
 
@@ -263,7 +277,8 @@ static void mt7615_remove_interface(struct ieee80211_hw *hw,
 
 	mt7615_mutex_acquire(dev);
 
-	mt7615_mcu_add_bss_info(phy, vif, NULL, false);
+	if (mt7615_ext_bss_info(dev, vif))
+		mt7615_mcu_add_bss_info(phy, vif, NULL, false);
 	mt7615_mcu_sta_add(phy, vif, NULL, false);
 
 	mt76_testmode_reset(phy->mt76, true);
@@ -272,6 +287,8 @@ static void mt7615_remove_interface(struct ieee80211_hw *hw,
 
 	mt76_connac_free_pending_tx_skbs(&dev->pm, &msta->wcid);
 
+	if (mt7615_firmware_cnm(dev))
+		mt7615_mcu_set_bss_activate(dev, vif, false);
 	mt7615_mcu_add_dev_info(phy, vif, false);
 
 	rcu_assign_pointer(dev->mt76.wcid[idx], NULL);
@@ -387,7 +404,8 @@ static int mt7615_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 
 	if (cmd == SET_KEY && !sta && !mvif->mt76.cipher) {
 		mvif->mt76.cipher = mt76_connac_mcu_get_cipher(key->cipher);
-		mt7615_mcu_add_bss_info(phy, vif, NULL, true);
+		if (mt7615_ext_bss_info(dev, vif))
+			mt7615_mcu_add_bss_info(phy, vif, NULL, true);
 	}
 
 	if (cmd == SET_KEY)
@@ -581,6 +599,98 @@ mt7615_update_mu_group(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	}
 }
 
+/*
+ * The channel manager firmware holds the frames of a BSS that has no
+ * connection of its own (yet) until it grants the BSS its channel: ask for
+ * it, for a connection being set up. Called with the mutex held; false if
+ * the channel could not be had.
+ */
+static bool mt7615_cnm_hold_channel(struct mt7615_phy *phy,
+				    struct ieee80211_vif *vif, int duration,
+				    u8 req_type)
+{
+	struct ieee80211_channel *chan = phy->mt76->chandef.chan;
+	struct mt7615_dev *dev = phy->dev;
+
+	if (test_and_set_bit(MT76_STATE_ROC, &phy->mt76->state))
+		return false;
+
+	phy->roc_join = true;
+	if (mt7615_mcu_set_roc(phy, vif, chan, duration, req_type) < 0)
+		goto fail;
+
+	if (wait_event_timeout(phy->roc_wait, phy->roc_grant, HZ))
+		return true;
+
+	dev_warn(dev->mt76.dev, "channel %u not granted\n", chan->hw_value);
+	mt7615_mcu_set_roc(phy, vif, NULL, 0, 0);
+fail:
+	phy->roc_join = false;
+	clear_bit(MT76_STATE_ROC, &phy->mt76->state);
+	return false;
+}
+
+/* Give back a channel held by mt7615_cnm_hold_channel(). Mutex held. */
+static void mt7615_cnm_release_channel(struct mt7615_phy *phy,
+				       struct ieee80211_vif *vif)
+{
+	if (!phy->roc_join)
+		return;
+
+	/* the expiry work clears the state first and releases it itself */
+	if (!test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state))
+		return;
+
+	/* and finds it cleared now, so it does not wait for the mutex */
+	timer_delete_sync(&phy->roc_timer);
+	cancel_work_sync(&phy->roc_work);
+
+	phy->roc_join = false;
+	mt7615_mcu_set_roc(phy, vif, NULL, 0, 0);
+}
+
+/*
+ * An AP or P2P GO BSS of the channel manager firmware: it gets its channel
+ * granted to start, the beacon goes in as its elements, and the power
+ * management learns of the BSS.
+ */
+static void mt7615_cnm_bss_ap_changed(struct mt7615_phy *phy,
+				      struct ieee80211_vif *vif, u64 changed)
+{
+	struct ieee80211_bss_conf *info = &vif->bss_conf;
+	struct ieee80211_hw *hw = phy->mt76->hw;
+	struct mt7615_dev *dev = phy->dev;
+
+	if (!(changed & BSS_CHANGED_BEACON_ENABLED)) {
+		if (!info->enable_beacon)
+			return;
+		if (changed & BSS_CHANGED_BEACON)
+			mt7615_mcu_add_beacon(dev, hw, vif, true);
+		if (changed & (BSS_CHANGED_HT | BSS_CHANGED_ERP_CTS_PROT |
+			       BSS_CHANGED_ERP_PREAMBLE |
+			       BSS_CHANGED_ERP_SLOT |
+			       BSS_CHANGED_BASIC_RATES))
+			mt7615_mcu_set_bss_conn(phy, vif);
+		return;
+	}
+
+	if (info->enable_beacon) {
+		bool held;
+
+		held = mt7615_cnm_hold_channel(phy, vif, jiffies_to_msecs(HZ),
+					       MT7615_ROC_REQ_GO_START_BSS);
+		mt7615_mcu_set_bss_conn(phy, vif);
+		mt7615_mcu_add_beacon(dev, hw, vif, true);
+		mt7615_mcu_set_bss_created(dev, vif, true);
+		if (held)
+			mt7615_cnm_release_channel(phy, vif);
+	} else {
+		mt7615_mcu_add_beacon(dev, hw, vif, false);
+		mt7615_mcu_set_bss_created(dev, vif, false);
+		mt7615_mcu_set_bss_conn(phy, vif);
+	}
+}
+
 static void mt7615_bss_info_changed(struct ieee80211_hw *hw,
 				    struct ieee80211_vif *vif,
 				    struct ieee80211_bss_conf *info,
@@ -601,16 +711,21 @@ static void mt7615_bss_info_changed(struct ieee80211_hw *hw,
 	}
 
 	if (changed & BSS_CHANGED_BEACON_ENABLED && info->enable_beacon) {
-		mt7615_mcu_add_bss_info(phy, vif, NULL, true);
+		if (mt7615_ext_bss_info(dev, vif))
+			mt7615_mcu_add_bss_info(phy, vif, NULL, true);
 		mt7615_mcu_sta_add(phy, vif, NULL, true);
 
 		if (mt7615_firmware_offload(dev) && vif->p2p)
 			mt76_connac_mcu_set_p2p_oppps(hw, vif);
 	}
 
-	if (changed & (BSS_CHANGED_BEACON |
-		       BSS_CHANGED_BEACON_ENABLED))
+	if (mt7615_firmware_cnm(dev)) {
+		if (vif->type == NL80211_IFTYPE_AP)
+			mt7615_cnm_bss_ap_changed(phy, vif, changed);
+	} else if (changed & (BSS_CHANGED_BEACON |
+			      BSS_CHANGED_BEACON_ENABLED)) {
 		mt7615_mcu_add_beacon(dev, hw, vif, info->enable_beacon);
+	}
 
 	if (changed & BSS_CHANGED_HT || changed & BSS_CHANGED_ERP_CTS_PROT)
 		mt7615_mcu_set_protection(phy, vif, info->ht_operation_mode,
@@ -631,7 +746,7 @@ static void mt7615_bss_info_changed(struct ieee80211_hw *hw,
 		mt7615_mac_set_beacon_filter(phy, vif, vif->cfg.assoc);
 
 	/* the channel manager follows the connection and its parameters */
-	if (mt7615_firmware_cnm(dev) &&
+	if (mt7615_firmware_cnm(dev) && vif->type == NL80211_IFTYPE_STATION &&
 	    ((changed & BSS_CHANGED_ASSOC) ||
 	     (vif->cfg.assoc &&
 	      (changed & (BSS_CHANGED_HT | BSS_CHANGED_ERP_CTS_PROT |
@@ -1194,15 +1309,19 @@ static int mt7615_remain_on_channel(struct ieee80211_hw *hw,
 				    enum ieee80211_roc_type type)
 {
 	struct mt7615_phy *phy = mt7615_hw_phy(hw);
+	u8 req_type = MT7615_ROC_REQ_OFFCHANNEL_TX;
 	int err;
+
+	/* the channel manager schedules a P2P listen as one */
+	if (mt7615_firmware_cnm(phy->dev) && type == IEEE80211_ROC_TYPE_NORMAL)
+		req_type = MT7615_ROC_REQ_P2P_LISTEN;
 
 	if (test_and_set_bit(MT76_STATE_ROC, &phy->mt76->state))
 		return phy->roc_join ? -EBUSY : 0;
 
 	mt7615_mutex_acquire(phy->dev);
 
-	err = mt7615_mcu_set_roc(phy, vif, chan, duration,
-				 MT7615_ROC_REQ_OFFCHANNEL_TX);
+	err = mt7615_mcu_set_roc(phy, vif, chan, duration, req_type);
 	if (err < 0) {
 		clear_bit(MT76_STATE_ROC, &phy->mt76->state);
 		goto out;
@@ -1253,31 +1372,17 @@ static void mt7615_mgd_prepare_tx(struct ieee80211_hw *hw,
 {
 	struct mt7615_phy *phy = mt7615_hw_phy(hw);
 	struct mt7615_dev *dev = phy->dev;
-	struct ieee80211_channel *chan = phy->mt76->chandef.chan;
 	int duration = info->duration ? info->duration : jiffies_to_msecs(HZ);
 
 	if (!mt7615_firmware_cnm(dev))
 		return;
 
 	/* still held from the previous frame */
-	if (test_and_set_bit(MT76_STATE_ROC, &phy->mt76->state))
+	if (test_bit(MT76_STATE_ROC, &phy->mt76->state))
 		return;
 
 	mt7615_mutex_acquire(dev);
-	phy->roc_join = true;
-	if (mt7615_mcu_set_roc(phy, vif, chan, duration,
-			       MT7615_ROC_REQ_JOIN) < 0)
-		goto fail;
-
-	if (wait_event_timeout(phy->roc_wait, phy->roc_grant, HZ))
-		goto out;
-
-	dev_warn(dev->mt76.dev, "channel %u not granted\n", chan->hw_value);
-	mt7615_mcu_set_roc(phy, vif, NULL, 0, 0);
-fail:
-	phy->roc_join = false;
-	clear_bit(MT76_STATE_ROC, &phy->mt76->state);
-out:
+	mt7615_cnm_hold_channel(phy, vif, duration, MT7615_ROC_REQ_JOIN);
 	mt7615_mutex_release(dev);
 }
 
@@ -1288,18 +1393,11 @@ static void mt7615_mgd_complete_tx(struct ieee80211_hw *hw,
 	struct mt7615_phy *phy = mt7615_hw_phy(hw);
 	struct mt7615_dev *dev = phy->dev;
 
-	if (!mt7615_firmware_cnm(dev) || !phy->roc_join)
+	if (!mt7615_firmware_cnm(dev))
 		return;
-
-	if (!test_and_clear_bit(MT76_STATE_ROC, &phy->mt76->state))
-		return;
-
-	timer_delete_sync(&phy->roc_timer);
-	cancel_work_sync(&phy->roc_work);
 
 	mt7615_mutex_acquire(dev);
-	phy->roc_join = false;
-	mt7615_mcu_set_roc(phy, vif, NULL, 0, 0);
+	mt7615_cnm_release_channel(phy, vif);
 	mt7615_mutex_release(dev);
 }
 
