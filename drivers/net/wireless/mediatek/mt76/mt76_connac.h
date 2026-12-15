@@ -192,9 +192,18 @@ static inline bool is_mt7921(struct mt76_dev *dev)
 	return mt76_chip(dev) == 0x7961 || is_mt7922(dev) || is_mt7920(dev);
 }
 
+static inline bool is_mt6765(struct mt76_dev *dev)
+{
+	if (!IS_ENABLED(CONFIG_MT6765_WMAC))
+		return false;
+
+	return mt76_chip(dev) == 0x6765;
+}
+
+/* The MT6765 WMAC is an MT7663 core behind an AXI host interface. */
 static inline bool is_mt7663(struct mt76_dev *dev)
 {
-	return mt76_chip(dev) == 0x7663;
+	return mt76_chip(dev) == 0x7663 || is_mt6765(dev);
 }
 
 static inline bool is_mt7915(struct mt76_dev *dev)
@@ -274,6 +283,7 @@ static inline bool is_mt76_fw_txp(struct mt76_dev *dev)
 	case 0x7925:
 	case 0x7663:
 	case 0x7622:
+	case 0x6765:
 		return false;
 	default:
 		return true;
