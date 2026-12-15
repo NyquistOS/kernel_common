@@ -46,7 +46,9 @@ enum mtk_connsys_func {
  * Power and awake references survive a reset. From RESET_START until
  * RESET_DONE or RESET_FAILED, mtk_connsys_power_on(), mtk_connsys_power_off(),
  * mtk_connsys_awake_get() and mtk_connsys_awake_put() wait for the reset to
- * end, so the notifier callbacks must not call them.
+ * end, so the notifier callbacks must not call them. A reset runs with the
+ * tasks thawed: a failure during a system suspend aborts it, and the reset
+ * follows the resume.
  */
 enum mtk_connsys_event {
 	MTK_CONNSYS_EVENT_RESET_START,

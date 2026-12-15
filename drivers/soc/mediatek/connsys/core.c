@@ -22,12 +22,12 @@
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
-#include <linux/pm_wakeirq.h>
 #include <linux/pm_wakeup.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
 
 #include "connsys.h"
 
@@ -210,11 +210,10 @@ static void connsys_down(struct mtk_connsys *cs)
 {
 	if (test_and_clear_bit(0, &cs->wdt_enabled))
 		disable_irq(cs->wdt_irq);
-	connsys_psm_disable(cs);
+	connsys_psm_stop(cs);
 	connsys_stp_set_mode(cs, STP_MODE_OFF);
 	connsys_btif_stop(cs);
 	connsys_hw_off(cs);
-	pm_relax(cs->dev);
 	cs->powered = false;
 }
 
@@ -223,12 +222,11 @@ static int connsys_up(struct mtk_connsys *cs, bool restore)
 {
 	int ret;
 
-	pm_stay_awake(cs->dev);
 	cs->initializing = true;
 
 	ret = connsys_hw_on(cs, restore);
 	if (ret)
-		goto err_relax;
+		goto err_init;
 
 	ret = connsys_btif_start(cs);
 	if (ret)
@@ -253,14 +251,13 @@ static int connsys_up(struct mtk_connsys *cs, bool restore)
 	return 0;
 
 err_stp:
-	connsys_psm_disable(cs);
+	connsys_psm_stop(cs);
 	connsys_stp_set_mode(cs, STP_MODE_OFF);
 	connsys_btif_stop(cs);
 err_hw:
 	connsys_hw_off(cs);
-err_relax:
+err_init:
 	cs->initializing = false;
-	pm_relax(cs->dev);
 	return ret;
 }
 
@@ -296,6 +293,49 @@ static bool connsys_has_refs(struct mtk_connsys *cs)
 			return true;
 
 	return false;
+}
+
+/*
+ * The power-on sequence has to find the CONN domain off, and the domain
+ * goes off only with the analog supplies at power-off. During a system
+ * sleep transition, from the prepare phase of the devices to their complete
+ * phase, it cannot: the PM core holds a runtime PM reference, and genpd
+ * keeps a prepared domain on. A power-off then would leave the domain on,
+ * without supplies, for a power-on in the resume phase. So the subsystem
+ * stays up over a transition, its firmware asleep, and goes down at its
+ * end if no function is left. Called with cs->lock held, powered.
+ */
+static void connsys_idle(struct mtk_connsys *cs)
+{
+	if (!cs->sleep_transition)
+		connsys_down(cs);
+}
+
+static int connsys_pm_notify(struct notifier_block *nb, unsigned long action,
+			     void *data)
+{
+	struct mtk_connsys *cs = container_of(nb, struct mtk_connsys, pm_nb);
+
+	switch (action) {
+	case PM_HIBERNATION_PREPARE:
+	case PM_RESTORE_PREPARE:
+	case PM_SUSPEND_PREPARE:
+		mutex_lock(&cs->lock);
+		cs->sleep_transition = true;
+		mutex_unlock(&cs->lock);
+		break;
+	case PM_POST_HIBERNATION:
+	case PM_POST_RESTORE:
+	case PM_POST_SUSPEND:
+		connsys_lock(cs);
+		cs->sleep_transition = false;
+		if (cs->powered && !connsys_has_refs(cs))
+			connsys_down(cs);
+		mutex_unlock(&cs->lock);
+		break;
+	}
+
+	return NOTIFY_DONE;
 }
 
 /**
@@ -337,7 +377,7 @@ int mtk_connsys_power_on(struct mtk_connsys *cs, enum mtk_connsys_func func)
 			dev_err(cs->dev, "failed to enable %s (%d)\n",
 				func_names[func], ret);
 			if (!connsys_has_refs(cs))
-				connsys_down(cs);
+				connsys_idle(cs);
 			goto out;
 		}
 	}
@@ -354,7 +394,10 @@ EXPORT_SYMBOL_GPL(mtk_connsys_power_on);
  * @func: the function
  *
  * Disables the function with its last reference, and powers the
- * subsystem off when no function is left. May sleep.
+ * subsystem off when no function is left. A function driver may call it
+ * from its system suspend callback: during a system sleep transition, the
+ * subsystem stays up with its firmware asleep, and goes off when the
+ * transition is over. May sleep.
  */
 void mtk_connsys_power_off(struct mtk_connsys *cs, enum mtk_connsys_func func)
 {
@@ -369,10 +412,12 @@ void mtk_connsys_power_off(struct mtk_connsys *cs, enum mtk_connsys_func func)
 	if (--cs->refs[func])
 		goto out;
 
-	if (cs->powered && connsys_has_refs(cs))
+	if (!cs->powered)
+		goto out;
+	if (connsys_has_refs(cs) || cs->sleep_transition)
 		connsys_func_enable(cs, func, false);
-	else if (cs->powered)
-		connsys_down(cs);
+	if (!connsys_has_refs(cs))
+		connsys_idle(cs);
 out:
 	mutex_unlock(&cs->lock);
 }
@@ -386,7 +431,10 @@ EXPORT_SYMBOL_GPL(mtk_connsys_power_off);
  * function driver keeps it awake around what occupies it for long, such
  * as downloading the function's firmware or shutting the function down,
  * with a reference taken here and dropped with mtk_connsys_awake_put().
- * The references outlast a reset of the subsystem. May sleep.
+ * The references outlast a reset of the subsystem, and a system suspend
+ * fails with -EBUSY while one is held. Taking one does not count as a
+ * wakeup event, so a function driver may do it from its suspend callback.
+ * May sleep.
  */
 void mtk_connsys_awake_get(struct mtk_connsys *cs)
 {
@@ -491,8 +539,14 @@ static void connsys_queue_reset(struct mtk_connsys *cs, const char *reason,
 	if (atomic_xchg(&cs->reset_pending, 1))
 		return;
 
+	/*
+	 * A failure of the subsystem is a wakeup event: the system stays
+	 * awake until the reset is over. The reset runs with the tasks
+	 * thawed, as it loads firmware and restarts the functions.
+	 */
+	__pm_stay_awake(cs->reset_ws);
 	strscpy(cs->reset_reason, reason, sizeof(cs->reset_reason));
-	queue_delayed_work(system_unbound_wq, &cs->reset_work,
+	queue_delayed_work(system_freezable_wq, &cs->reset_work,
 			   msecs_to_jiffies(delay_ms));
 }
 
@@ -531,9 +585,15 @@ static void connsys_reset_work(struct work_struct *work)
 	int ret = -EIO, i, f;
 
 	mutex_lock(&cs->lock);
+	/* kept up over a system sleep transition: nothing to restart */
+	if (cs->powered && !connsys_has_refs(cs)) {
+		dev_err(cs->dev, "%s: powering off\n", cs->reset_reason);
+		connsys_down(cs);
+	}
 	if (!cs->powered) {
 		atomic_set(&cs->reset_pending, 0);
 		mutex_unlock(&cs->lock);
+		__pm_relax(cs->reset_ws);
 		return;
 	}
 	dev_err(cs->dev, "subsystem reset: %s\n", cs->reset_reason);
@@ -570,6 +630,7 @@ static void connsys_reset_work(struct work_struct *work)
 	blocking_notifier_call_chain(&cs->notifier,
 				     ret ? MTK_CONNSYS_EVENT_RESET_FAILED :
 					   MTK_CONNSYS_EVENT_RESET_DONE, cs);
+	__pm_relax(cs->reset_ws);
 }
 
 /* Firmware assert report: keep it for the log, then reset. */
@@ -726,6 +787,16 @@ struct mtk_connsys *devm_mtk_connsys_get(struct device *dev)
 	return cs;
 }
 EXPORT_SYMBOL_GPL(devm_mtk_connsys_get);
+
+static void connsys_unregister_pm_nb(void *nb)
+{
+	unregister_pm_notifier(nb);
+}
+
+static void connsys_unregister_ws(void *ws)
+{
+	wakeup_source_unregister(ws);
+}
 
 static irqreturn_t connsys_wdt_irq(int irq, void *data)
 {
@@ -963,15 +1034,24 @@ static int mtk_connsys_probe(struct platform_device *pdev)
 	ret = devm_device_init_wakeup(dev);
 	if (ret)
 		return ret;
-	ret = dev_pm_set_wake_irq(dev, cs->bgf_irq);
+	cs->reset_ws = wakeup_source_register(dev, "connsys-reset");
+	if (!cs->reset_ws)
+		return -ENOMEM;
+	ret = devm_add_action_or_reset(dev, connsys_unregister_ws, cs->reset_ws);
+	if (ret)
+		return ret;
+
+	cs->pm_nb.notifier_call = connsys_pm_notify;
+	ret = register_pm_notifier(&cs->pm_nb);
+	if (ret)
+		return ret;
+	ret = devm_add_action_or_reset(dev, connsys_unregister_pm_nb, &cs->pm_nb);
 	if (ret)
 		return ret;
 
 	ret = connsys_add_bt(cs);
-	if (ret) {
-		dev_pm_clear_wake_irq(dev);
+	if (ret)
 		return ret;
-	}
 
 	platform_set_drvdata(pdev, cs);
 	dev_info(dev, "EMI %pa, %zu KiB%s\n", &cs->emi_phys,
@@ -984,15 +1064,78 @@ static void mtk_connsys_remove(struct platform_device *pdev)
 {
 	struct mtk_connsys *cs = platform_get_drvdata(pdev);
 
-	cancel_delayed_work_sync(&cs->reset_work);
+	if (cancel_delayed_work_sync(&cs->reset_work))
+		__pm_relax(cs->reset_ws);
 
 	mutex_lock(&cs->lock);
 	if (cs->powered)
 		connsys_down(cs);
 	mutex_unlock(&cs->lock);
-
-	dev_pm_clear_wake_irq(&pdev->dev);
 }
+
+/*
+ * System sleep. The CONN domain has to stay as the core leaves it: on for a
+ * powered subsystem, whose firmware sleeps and wakes the system through the
+ * BGF interrupt (or its watchdog), and off otherwise, since the power-on
+ * sequence must find it off. The core is therefore always in the wakeup
+ * path, for which genpd leaves an ACTIVE_WAKEUP domain alone; otherwise it
+ * would power the domain on at resume_noirq, without the analog supplies.
+ */
+static int connsys_suspend(struct device *dev)
+{
+	struct mtk_connsys *cs = dev_get_drvdata(dev);
+	int ret = 0;
+
+	mutex_lock(&cs->lock);
+	if (cs->resetting || atomic_read(&cs->reset_pending)) {
+		ret = -EBUSY;
+		goto out;
+	}
+
+	cs->sleep_powered = cs->powered;
+	device_set_wakeup_path(dev);
+	if (!cs->powered)
+		goto out;
+
+	/* a function driver keeps the firmware busy */
+	if (cs->awake) {
+		ret = -EBUSY;
+		goto out;
+	}
+	ret = connsys_psm_suspend(cs);
+	if (ret)
+		goto out;
+
+	if (device_may_wakeup(dev)) {
+		cs->sleep_irq_wake = !enable_irq_wake(cs->bgf_irq);
+		if (cs->sleep_irq_wake && enable_irq_wake(cs->wdt_irq)) {
+			disable_irq_wake(cs->bgf_irq);
+			cs->sleep_irq_wake = false;
+		}
+	}
+out:
+	mutex_unlock(&cs->lock);
+	return ret;
+}
+
+static int connsys_resume(struct device *dev)
+{
+	struct mtk_connsys *cs = dev_get_drvdata(dev);
+
+	if (cs->sleep_irq_wake) {
+		disable_irq_wake(cs->wdt_irq);
+		disable_irq_wake(cs->bgf_irq);
+		cs->sleep_irq_wake = false;
+	}
+	if (cs->sleep_powered)
+		connsys_psm_resume(cs);
+
+	return 0;
+}
+
+static const struct dev_pm_ops connsys_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(connsys_suspend, connsys_resume)
+};
 
 static const struct mtk_connsys_data mt6765_connsys_data = {
 	.chip_id = 0x6765,
@@ -1017,6 +1160,7 @@ static struct platform_driver mtk_connsys_driver = {
 	.driver = {
 		.name = "mtk-connsys",
 		.of_match_table = mtk_connsys_of_match,
+		.pm = pm_sleep_ptr(&connsys_pm_ops),
 	},
 };
 module_platform_driver(mtk_connsys_driver);

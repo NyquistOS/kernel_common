@@ -23,6 +23,13 @@
  * pulses the BTIF wakeup line and waits for the firmware's wakeup event;
  * when the firmware has something to send it raises the BGF interrupt and
  * the host answers with a host-awake command.
+ *
+ * Only what the firmware starts is a wakeup event: its BGF interrupt holds
+ * the system awake until the firmware sleeps again. The host's own wakeups
+ * (to send, or for a function driver) do not, so that drivers can stop
+ * their function from their suspend callbacks. A system suspend with the
+ * subsystem powered puts the firmware to sleep first and holds the host's
+ * wakeups until the system resumes.
  */
 
 #include <linux/crc16.h>
@@ -706,22 +713,21 @@ static void psm_enter_inact(struct mtk_connsys *cs)
 	pm_relax(cs->dev);
 }
 
-static void psm_idle_work(struct work_struct *work)
+/*
+ * Put the firmware to sleep. Called with psm_lock held, awake (PSM_ACT).
+ * Returns 0 once it sleeps; -EBUSY if traffic keeps it awake, in which case
+ * it is awake or being woken again; another error if it did not answer, in
+ * which case a reset is scheduled.
+ */
+static int psm_sleep(struct mtk_connsys *cs)
 {
-	struct connsys_stp *stp = container_of(to_delayed_work(work),
-					       struct connsys_stp,
-					       psm_idle_work);
-	struct mtk_connsys *cs = container_of(stp, struct mtk_connsys, stp);
+	struct connsys_stp *stp = &cs->stp;
+	bool busy;
 	int ret;
-
-	mutex_lock(&stp->psm_lock);
-
-	if (!stp->psm_enabled || stp->psm != PSM_ACT)
-		goto out;
 
 	if (!psm_tx_idle(stp)) {
 		connsys_psm_activity(cs);
-		goto out;
+		return -EBUSY;
 	}
 
 	reinit_completion(&stp->psm_evt);
@@ -734,31 +740,38 @@ static void psm_idle_work(struct work_struct *work)
 		psm_set_state(cs, PSM_ACT);
 		connsys_psm_activity(cs);
 		queue_work(stp->wq, &stp->tx_work);
-		goto out;
+		return -EBUSY;
 	}
 	if (ret) {
 		dev_err(cs->dev, "PSM: no answer to sleep (%d)\n", ret);
 		psm_set_state(cs, PSM_ACT);
 		connsys_schedule_reset(cs, "PSM: sleep timed out");
-		goto out;
+		return ret;
 	}
 
 	/* the ack of the sleep event has to leave before the clock stops */
-	ret = connsys_btif_drain(cs, 100);
-	if (ret || !psm_tx_idle(stp)) {
+	busy = connsys_btif_drain(cs, 100) || !psm_tx_idle(stp);
+	psm_enter_inact(cs);
+	if (busy || psm_tx_pending(stp)) {
 		/* data came in meanwhile: wake the firmware right away */
-		psm_enter_inact(cs);
 		stp->psm_wake_req = true;
 		queue_work(stp->psm_wq, &stp->psm_wake_work);
-		goto out;
+		return -EBUSY;
 	}
 
-	psm_enter_inact(cs);
-	if (psm_tx_pending(stp)) {
-		stp->psm_wake_req = true;
-		queue_work(stp->psm_wq, &stp->psm_wake_work);
-	}
-out:
+	return 0;
+}
+
+static void psm_idle_work(struct work_struct *work)
+{
+	struct connsys_stp *stp = container_of(to_delayed_work(work),
+					       struct connsys_stp,
+					       psm_idle_work);
+	struct mtk_connsys *cs = container_of(stp, struct mtk_connsys, stp);
+
+	mutex_lock(&stp->psm_lock);
+	if (stp->psm_enabled && stp->psm == PSM_ACT)
+		psm_sleep(cs);
 	mutex_unlock(&stp->psm_lock);
 }
 
@@ -768,7 +781,9 @@ static int psm_do_wakeup(struct mtk_connsys *cs, bool host_awake)
 	u8 sub = host_awake ? PSM_HOST_AWAKE : PSM_WAKEUP;
 	int ret;
 
-	pm_stay_awake(cs->dev);
+	/* the firmware's own wakeup holds the system until it sleeps again */
+	if (host_awake)
+		pm_stay_awake(cs->dev);
 	psm_bgf_disable(cs);
 
 	psm_set_state(cs, PSM_INACT_ACT);
@@ -804,6 +819,10 @@ static void psm_wake_work(struct work_struct *work)
 	int ret;
 
 	mutex_lock(&stp->psm_lock);
+
+	/* the requests wait for connsys_psm_resume() */
+	if (stp->psm_suspended)
+		goto out;
 
 	host_awake = stp->psm_host_awake_req;
 	stp->psm_host_awake_req = false;
@@ -871,6 +890,72 @@ void connsys_psm_disable(struct mtk_connsys *cs)
 
 	cancel_delayed_work_sync(&stp->psm_idle_work);
 	cancel_work_sync(&stp->psm_wake_work);
+}
+
+/*
+ * The subsystem is about to lose power: stop power save without waking the
+ * firmware, which needs no notice.
+ */
+void connsys_psm_stop(struct mtk_connsys *cs)
+{
+	struct connsys_stp *stp = &cs->stp;
+
+	cancel_delayed_work_sync(&stp->psm_idle_work);
+
+	mutex_lock(&stp->psm_lock);
+	stp->psm_enabled = false;
+	stp->psm_suspended = false;
+	stp->psm_wake_req = false;
+	stp->psm_host_awake_req = false;
+	psm_bgf_disable(cs);
+	psm_set_state(cs, PSM_ACT);
+	mutex_unlock(&stp->psm_lock);
+
+	cancel_delayed_work_sync(&stp->psm_idle_work);
+	cancel_work_sync(&stp->psm_wake_work);
+	pm_relax(cs->dev);
+}
+
+/*
+ * System suspend, the subsystem powered: put the firmware to sleep and hold
+ * the host's wakeups until connsys_psm_resume(). -EBUSY while traffic or an
+ * awake reference keeps it awake.
+ */
+int connsys_psm_suspend(struct mtk_connsys *cs)
+{
+	struct connsys_stp *stp = &cs->stp;
+	int ret = 0;
+
+	cancel_delayed_work_sync(&stp->psm_idle_work);
+
+	mutex_lock(&stp->psm_lock);
+	if (!stp->psm_enabled)
+		ret = -EBUSY;
+	else if (stp->psm == PSM_ACT)
+		ret = psm_sleep(cs);
+	if (!ret && (stp->psm != PSM_INACT || stp->psm_wake_req ||
+		     stp->psm_host_awake_req || psm_tx_pending(stp)))
+		ret = -EBUSY;
+	if (!ret)
+		stp->psm_suspended = true;
+	else if (stp->psm_enabled && stp->psm == PSM_ACT)
+		connsys_psm_activity(cs);
+	mutex_unlock(&stp->psm_lock);
+
+	return ret;
+}
+
+/* Release what connsys_psm_suspend() held. */
+void connsys_psm_resume(struct mtk_connsys *cs)
+{
+	struct connsys_stp *stp = &cs->stp;
+
+	mutex_lock(&stp->psm_lock);
+	stp->psm_suspended = false;
+	if (stp->psm_wake_req || stp->psm_host_awake_req ||
+	    psm_tx_pending(stp))
+		queue_work(stp->psm_wq, &stp->psm_wake_work);
+	mutex_unlock(&stp->psm_lock);
 }
 
 int connsys_stp_init(struct mtk_connsys *cs)

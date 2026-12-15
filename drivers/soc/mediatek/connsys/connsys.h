@@ -19,6 +19,7 @@
 
 struct clk;
 struct pinctrl;
+struct wakeup_source;
 struct platform_device;
 struct pinctrl_state;
 struct regmap;
@@ -102,6 +103,7 @@ struct connsys_stp {
 	struct mutex psm_lock;
 	enum connsys_psm_state psm;
 	bool psm_enabled;
+	bool psm_suspended;		/* system suspend: wakeups held */
 	bool psm_wake_req;
 	bool psm_host_awake_req;
 	struct delayed_work psm_idle_work;
@@ -173,6 +175,11 @@ struct mtk_connsys {
 	struct blocking_notifier_head notifier;
 	struct delayed_work reset_work;
 	atomic_t reset_pending;
+	struct wakeup_source *reset_ws;	/* held from failure to reset end */
+	struct notifier_block pm_nb;
+	bool sleep_transition;		/* within a system sleep transition */
+	bool sleep_powered;		/* powered at system suspend */
+	bool sleep_irq_wake;		/* BGF and WDT armed as wake IRQs */
 	char reset_reason[64];
 
 	u32 hw_id;
@@ -222,6 +229,9 @@ void connsys_stp_kick(struct mtk_connsys *cs);
 void connsys_btif_dump(struct mtk_connsys *cs);
 void connsys_psm_enable(struct mtk_connsys *cs);
 void connsys_psm_disable(struct mtk_connsys *cs);
+void connsys_psm_stop(struct mtk_connsys *cs);
+int connsys_psm_suspend(struct mtk_connsys *cs);
+void connsys_psm_resume(struct mtk_connsys *cs);
 void connsys_psm_host_awake(struct mtk_connsys *cs);
 void connsys_psm_event(struct mtk_connsys *cs, const u8 *evt, size_t len);
 void connsys_psm_activity(struct mtk_connsys *cs);
