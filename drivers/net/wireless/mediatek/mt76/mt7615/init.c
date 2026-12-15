@@ -279,6 +279,22 @@ void mt7615_init_txpower(struct mt7615_dev *dev,
 	struct mt76_power_limits limits;
 	u8 rate_val;
 
+	if (is_mt6765(&dev->mt76)) {
+		/*
+		 * The firmware takes the calibrated per-rate power from the
+		 * NVRAM record and caps it with the limits sent by
+		 * mt76_connac_mcu_set_rate_txpower(): only the regulatory
+		 * limit is known here.
+		 */
+		for (i = 0; i < sband->n_channels; i++) {
+			struct ieee80211_channel *chan = &sband->channels[i];
+
+			chan->max_power = chan->max_reg_power;
+			chan->orig_mpwr = chan->max_reg_power;
+		}
+		return;
+	}
+
 	delta_idx = mt7615_eeprom_get_power_delta_index(dev, band);
 	rate_val = eep[delta_idx];
 	if ((rate_val & ~MT_EE_RATE_POWER_MASK) ==
@@ -317,12 +333,22 @@ void mt7615_init_txpower(struct mt7615_dev *dev,
 }
 EXPORT_SYMBOL_GPL(mt7615_init_txpower);
 
+/* Configuration the hardware loses when it is powered down */
+void mt7615_init_hw_config(struct mt7615_dev *dev)
+{
+	/* the MT6765 glue sends the NVRAM record and leaves the RF alone */
+	if (!is_mt6765(&dev->mt76))
+		mt7615_mcu_set_eeprom(dev);
+	mt7615_mac_init(dev);
+	if (!is_mt6765(&dev->mt76))
+		mt7615_phy_init(dev);
+	mt76_connac_mcu_del_wtbl_all(&dev->mt76);
+}
+EXPORT_SYMBOL_GPL(mt7615_init_hw_config);
+
 void mt7615_init_work(struct mt7615_dev *dev)
 {
-	mt7615_mcu_set_eeprom(dev);
-	mt7615_mac_init(dev);
-	mt7615_phy_init(dev);
-	mt76_connac_mcu_del_wtbl_all(&dev->mt76);
+	mt7615_init_hw_config(dev);
 	mt7615_check_offload_capability(dev);
 }
 EXPORT_SYMBOL_GPL(mt7615_init_work);
@@ -348,9 +374,11 @@ mt7615_regd_notifier(struct wiphy *wiphy,
 	if (chandef->chan->flags & IEEE80211_CHAN_RADAR)
 		mt7615_dfs_init_radar_detector(phy);
 
-	if (mt7615_firmware_offload(phy->dev)) {
-		mt76_connac_mcu_set_channel_domain(mphy);
-		mt76_connac_mcu_set_rate_txpower(mphy);
+	/* a powered down WMAC gets both when it is started */
+	if (mt7615_firmware_offload(phy->dev) &&
+	    test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state)) {
+		mt7615_mcu_set_channel_domain(phy);
+		mt7615_mcu_set_rate_txpower(phy);
 	}
 
 	mt7615_mutex_release(dev);

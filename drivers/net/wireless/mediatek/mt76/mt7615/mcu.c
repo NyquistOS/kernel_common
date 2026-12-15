@@ -139,8 +139,13 @@ int mt7615_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 	int ret = 0;
 
 	if (!skb) {
+		struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev,
+						      mt76);
+
 		dev_err(mdev->dev, "Message %08x (seq %d) timeout\n",
 			cmd, seq);
+		if (dev->soc_ops && dev->soc_ops->mcu_timeout)
+			dev->soc_ops->mcu_timeout(dev);
 		return -ETIMEDOUT;
 	}
 
@@ -186,6 +191,11 @@ mt7615_mcu_send_message(struct mt76_dev *mdev, struct sk_buff *skb,
 {
 	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
 	enum mt76_mcuq_id qid;
+
+	if (test_bit(MT76_STATE_POWER_OFF, &dev->mphy.state)) {
+		dev_kfree_skb(skb);
+		return -ENETDOWN;
+	}
 
 	mt7615_mcu_fill_msg(dev, skb, cmd, seq);
 	if (test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state))
@@ -246,7 +256,10 @@ static int mt7615_mcu_drv_pmctrl(struct mt7615_dev *dev)
 	u32 addr;
 	int err;
 
-	if (is_mt7663(mdev)) {
+	if (is_mt6765(mdev)) {
+		/* no PCIe doorbell: the host CSR clears firmware own itself */
+		addr = MT_CONN_HIF_ON_LPCTL;
+	} else if (is_mt7663(mdev)) {
 		/* Clear firmware own via N9 eint */
 		mt76_wr(dev, MT_PCIE_DOORBELL_PUSH, MT_CFG_LPCR_HOST_DRV_OWN);
 		mt76_poll(dev, MT_CONN_ON_MISC, MT_CFG_LPCR_HOST_FW_OWN, 0, 3000);
@@ -290,7 +303,12 @@ static int mt7615_mcu_lp_drv_pmctrl(struct mt7615_dev *dev)
 		goto out;
 
 	for (i = 0; i < MT7615_DRV_OWN_RETRY_COUNT; i++) {
-		mt76_wr(dev, MT_PCIE_DOORBELL_PUSH, MT_CFG_LPCR_HOST_DRV_OWN);
+		if (is_mt6765(&dev->mt76))
+			mt76_wr(dev, MT_CONN_HIF_ON_LPCTL,
+				MT_CFG_LPCR_HOST_DRV_OWN);
+		else
+			mt76_wr(dev, MT_PCIE_DOORBELL_PUSH,
+				MT_CFG_LPCR_HOST_DRV_OWN);
 		if (mt76_poll_msec(dev, MT_CONN_HIF_ON_LPCTL,
 				   MT_CFG_LPCR_HOST_FW_OWN, 0, 50))
 			break;
@@ -421,6 +439,37 @@ mt7615_mcu_rx_log_message(struct mt7615_dev *dev, struct sk_buff *skb)
 		   (int)(skb->len - sizeof(*rxd)), data);
 }
 
+/* the log of an MT6765 firmware: EVENT_ID_DEBUG_MSG */
+static void
+mt7615_mcu_rx_debug_msg(struct mt7615_dev *dev, struct sk_buff *skb)
+{
+	struct {
+		__le16 id;
+		u8 type;		/* 3: text */
+		u8 flags;
+		__le32 value;
+		__le16 len;
+		u8 rsv[2];
+		u8 msg[];
+	} __packed *ev;
+	int i, len;
+
+	skb_pull(skb, sizeof(struct mt7615_mcu_rxd));
+	if (skb->len < sizeof(*ev))
+		return;
+
+	ev = (void *)skb->data;
+	if (ev->type != 3)
+		return;
+
+	len = min_t(int, le16_to_cpu(ev->len), skb->len - sizeof(*ev));
+	for (i = 0; i < len; i++)
+		if (!ev->msg[i])
+			ev->msg[i] = ' ';
+
+	wiphy_info(mt76_hw(dev)->wiphy, "N9: %.*s", len, ev->msg);
+}
+
 static void
 mt7615_mcu_rx_ext_event(struct mt7615_dev *dev, struct sk_buff *skb)
 {
@@ -479,7 +528,9 @@ mt7615_mcu_roc_event(struct mt7615_dev *dev, struct sk_buff *skb)
 	else
 		mphy = &dev->mt76.phy;
 
-	ieee80211_ready_on_channel(mphy->hw);
+	/* a channel held for a connection is no remain-on-channel */
+	if (event->req_type != MT7615_ROC_REQ_JOIN)
+		ieee80211_ready_on_channel(mphy->hw);
 
 	phy = mphy->priv;
 	phy->roc_grant = true;
@@ -557,6 +608,9 @@ mt7615_mcu_rx_unsolicited_event(struct mt7615_dev *dev, struct sk_buff *skb)
 		mt76_connac_mcu_coredump_event(&dev->mt76, skb,
 					       &dev->coredump);
 		return;
+	case MCU_EVENT_DBG_MSG:
+		mt7615_mcu_rx_debug_msg(dev, skb);
+		break;
 	default:
 		break;
 	}
@@ -577,6 +631,7 @@ void mt7615_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
 	    rxd->eid == MCU_EVENT_SCAN_DONE ||
 	    rxd->eid == MCU_EVENT_COREDUMP ||
 	    rxd->eid == MCU_EVENT_ROC ||
+	    rxd->eid == MCU_EVENT_DBG_MSG ||
 	    !rxd->seq)
 		mt7615_mcu_rx_unsolicited_event(dev, skb);
 	else
@@ -1218,6 +1273,23 @@ static const struct mt7615_mcu_ops uni_update_ops = {
 	.set_sta_decap_offload = mt7615_mcu_sta_uni_update_hdr_trans,
 };
 
+/*
+ * The MT6765 firmware takes the extended device, BSS and station records,
+ * and runs power save by itself like the other offload firmware.
+ */
+static const struct mt7615_mcu_ops mt6765_update_ops = {
+	.add_beacon_offload = mt7615_mcu_add_beacon_offload,
+	.set_pm_state = mt7615_mcu_uni_ctrl_pm_state,
+	.add_dev_info = mt7615_mcu_add_dev,
+	.add_bss_info = mt7615_mcu_add_bss,
+	.add_tx_ba = mt7615_mcu_sta_tx_ba,
+	.add_rx_ba = mt7615_mcu_sta_rx_ba,
+	.sta_add = mt7615_mcu_add_sta,
+	.set_drv_ctrl = mt7615_mcu_lp_drv_pmctrl,
+	.set_fw_ctrl = mt7615_mcu_fw_pmctrl,
+	.set_sta_decap_offload = mt7615_mcu_sta_update_hdr_trans,
+};
+
 int mt7615_mcu_restart(struct mt76_dev *dev)
 {
 	return mt76_mcu_send_msg(dev, MCU_CMD(RESTART_DL_REQ), NULL, 0, true);
@@ -1502,6 +1574,13 @@ int mt7615_mcu_fw_log_2_host(struct mt7615_dev *dev, u8 ctrl)
 		.ctrl_val = ctrl
 	};
 
+	/* the MT6765 one logs as debug messages, see the CE command */
+	if (is_mt6765(&dev->mt76)) {
+		data.ctrl_val = !!ctrl;
+		return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(FWLOG_2_HOST),
+					 &data, sizeof(data), false);
+	}
+
 	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(FW_LOG_2_HOST),
 				 &data, sizeof(data), true);
 }
@@ -1521,12 +1600,19 @@ static int mt7615_mcu_cal_cache_apply(struct mt7615_dev *dev)
 
 static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
 {
-	u32 offset = 0, override_addr = 0, flag = FW_START_DLYCAL;
+	u32 offset = 0, override_addr = 0, flag = 0;
 	const struct mt76_connac2_fw_trailer *hdr;
 	const struct mt7663_fw_buf *buf;
 	const struct firmware *fw;
 	const u8 *base_addr;
 	int i, ret;
+
+	/*
+	 * A delayed calibration waits for the EFUSE_BUFFER_MODE command; the
+	 * MT6765 gets its calibration data from the NVRAM record instead.
+	 */
+	if (!is_mt6765(&dev->mt76))
+		flag |= FW_START_DLYCAL;
 
 	ret = request_firmware(&fw, name, dev->mt76.dev);
 	if (ret)
@@ -1543,6 +1629,13 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
 		 hdr->fw_ver, hdr->build_date);
 	dev_info(dev->mt76.dev, "Region number: 0x%x\n", hdr->n_region);
 
+	if (fw->size < FW_V3_COMMON_TAILER_SIZE +
+		       hdr->n_region * FW_V3_REGION_TAILER_SIZE) {
+		dev_err(dev->mt76.dev, "Invalid firmware tailer\n");
+		ret = -EINVAL;
+		goto out;
+	}
+
 	base_addr = fw->data + fw->size - FW_V3_COMMON_TAILER_SIZE;
 	for (i = 0; i < hdr->n_region; i++) {
 		u32 shift = (hdr->n_region - i) * FW_V3_REGION_TAILER_SIZE;
@@ -1556,6 +1649,30 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
 		addr = le32_to_cpu(buf->img_dest_addr);
 		len = le32_to_cpu(buf->img_size);
 
+		if (offset + len > fw->size - FW_V3_COMMON_TAILER_SIZE) {
+			dev_err(dev->mt76.dev, "Invalid firmware region %d\n",
+				i);
+			ret = -EINVAL;
+			goto out;
+		}
+
+		if (buf->feature_set & FW_FEATURE_DL_EMI) {
+			/* the MCU runs this region straight from system RAM */
+			ret = dev->soc_ops && dev->soc_ops->emi_write ?
+			      dev->soc_ops->emi_write(dev, addr,
+						      fw->data + offset,
+						      len) : -EOPNOTSUPP;
+			if (ret) {
+				dev_err(dev->mt76.dev,
+					"Failed to copy region %d to EMI\n",
+					i);
+				goto out;
+			}
+
+			offset += len;
+			continue;
+		}
+
 		ret = mt76_connac_mcu_init_download(&dev->mt76, addr, len,
 						    mode);
 		if (ret) {
@@ -1563,8 +1680,16 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
 			goto out;
 		}
 
-		ret = mt76_mcu_send_firmware(&dev->mt76, MCU_CMD(FW_SCATTER),
-					     fw->data + offset, len);
+		if (is_mt6765(&dev->mt76))
+			/* the download agent takes 2 KiB of image a packet */
+			ret = __mt76_mcu_send_firmware(&dev->mt76,
+						       MCU_CMD(FW_SCATTER),
+						       fw->data + offset, len,
+						       MT6765_FW_DL_CHUNK);
+		else
+			ret = mt76_mcu_send_firmware(&dev->mt76,
+						     MCU_CMD(FW_SCATTER),
+						     fw->data + offset, len);
 		if (ret) {
 			dev_err(dev->mt76.dev, "Failed to send firmware\n");
 			goto out;
@@ -1651,9 +1776,20 @@ int __mt7663_load_firmware(struct mt7615_dev *dev)
 		return -EIO;
 	}
 
-	ret = mt7663_load_rom_patch(dev, &n9_firmware);
-	if (ret)
-		return ret;
+	if (is_mt6765(&dev->mt76)) {
+		/*
+		 * CONNSYS loads the ROM patch when it powers the subsystem.
+		 * The firmware offloads scanning and power save like the
+		 * MT7663 one, but has no unified commands.
+		 */
+		n9_firmware = MT6765_FIRMWARE_N9;
+		dev->fw_ver = MT7615_FIRMWARE_V3;
+		dev->mcu_ops = &mt6765_update_ops;
+	} else {
+		ret = mt7663_load_rom_patch(dev, &n9_firmware);
+		if (ret)
+			return ret;
+	}
 
 	ret = mt7663_load_n9(dev, n9_firmware);
 	if (ret)
@@ -1668,7 +1804,7 @@ int __mt7663_load_firmware(struct mt7615_dev *dev)
 	}
 
 #ifdef CONFIG_PM
-	if (mt7615_firmware_offload(dev))
+	if (mt7615_firmware_uni(dev))
 		dev->mt76.hw->wiphy->wowlan = &mt76_connac_wowlan_support;
 #endif /* CONFIG_PM */
 
@@ -1713,6 +1849,7 @@ int mt7615_mcu_init(struct mt7615_dev *dev)
 		ret = mt7622_load_firmware(dev);
 		break;
 	case 0x7663:
+	case 0x6765:
 		ret = mt7663_load_firmware(dev);
 		break;
 	default:
@@ -1732,7 +1869,8 @@ int mt7615_mcu_init(struct mt7615_dev *dev)
 			return ret;
 	}
 
-	return mt7615_mcu_fw_log_2_host(dev, 0);
+	/* a restarted firmware keeps the log setting of debugfs */
+	return mt7615_mcu_fw_log_2_host(dev, dev->fw_debug ? 2 : 0);
 }
 EXPORT_SYMBOL_GPL(mt7615_mcu_init);
 
@@ -1784,6 +1922,50 @@ int mt7615_mcu_set_eeprom(struct mt7615_dev *dev)
 
 	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
 				     MCU_EXT_CMD(EFUSE_BUFFER_MODE), true);
+}
+
+/* CMD_UPDATE_WMM_PARMS: the EDCA parameters of a BSS, by ACI */
+int mt7615_mcu_set_bss_wmm(struct mt7615_dev *dev, struct ieee80211_vif *vif)
+{
+	static const u8 aci[] = {
+		[IEEE80211_AC_BE] = 0,
+		[IEEE80211_AC_BK] = 1,
+		[IEEE80211_AC_VI] = 2,
+		[IEEE80211_AC_VO] = 3,
+	};
+	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
+	struct {
+		struct {
+			__le16 cw_min;
+			__le16 cw_max;
+			__le16 txop;	/* 32 us */
+			__le16 aifsn;
+			u8 guard_time;
+			u8 acm;
+		} __packed ac[IEEE80211_NUM_ACS];
+		u8 bss_idx;
+		u8 qos;
+		u8 wmm_idx;
+		u8 rsv;
+	} __packed req = {
+		.bss_idx = mvif->mt76.idx,
+		.qos = vif->bss_conf.qos,
+		.wmm_idx = mvif->mt76.wmm_idx,
+	};
+	int i;
+
+	for (i = 0; i < IEEE80211_NUM_ACS; i++) {
+		struct ieee80211_tx_queue_params *q = &mvif->queue_params[i];
+
+		req.ac[aci[i]].cw_min = cpu_to_le16(q->cw_min ?: 15);
+		req.ac[aci[i]].cw_max = cpu_to_le16(q->cw_max ?: 1023);
+		req.ac[aci[i]].txop = cpu_to_le16(q->txop);
+		req.ac[aci[i]].aifsn = cpu_to_le16(q->aifs);
+		req.ac[aci[i]].acm = q->acm;
+	}
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_EDCA_PARMS), &req,
+				 sizeof(req), false);
 }
 
 int mt7615_mcu_set_wmm(struct mt7615_dev *dev, u8 queue,
@@ -2162,6 +2344,26 @@ int mt7615_mcu_set_chan_info(struct mt7615_phy *phy, int cmd)
 		mt7615_mcu_set_txpower_sku(phy, req.txpower_sku);
 
 	return mt76_mcu_send_msg(&dev->mt76, cmd, &req, sizeof(req), true);
+}
+
+int mt7615_mcu_set_channel_domain(struct mt7615_phy *phy)
+{
+	struct mt7615_dev *dev = phy->dev;
+
+	if (dev->soc_ops && dev->soc_ops->set_channel_domain)
+		return dev->soc_ops->set_channel_domain(phy);
+
+	return mt76_connac_mcu_set_channel_domain(phy->mt76);
+}
+
+int mt7615_mcu_set_rate_txpower(struct mt7615_phy *phy)
+{
+	struct mt7615_dev *dev = phy->dev;
+
+	if (dev->soc_ops && dev->soc_ops->set_rate_txpower)
+		return dev->soc_ops->set_rate_txpower(phy);
+
+	return mt76_connac_mcu_set_rate_txpower(phy->mt76);
 }
 
 int mt7615_mcu_get_temperature(struct mt7615_dev *dev)
@@ -2545,8 +2747,235 @@ int mt7615_mcu_set_bss_pm(struct mt7615_dev *dev, struct ieee80211_vif *vif,
 				 &req, sizeof(req), false);
 }
 
+/*
+ * CMD_SET_BSS_INFO of the channel manager firmware: the connection state
+ * and the operating channel of a station BSS. A connected BSS keeps its
+ * channel, a disconnected one is held absent and its frames wait.
+ */
+struct mt7615_bss_rlm_param {
+	u8 bss_idx;
+	u8 band;
+	u8 pri_ch;
+	u8 sco;
+	u8 erp_prot;
+	u8 ht_prot;
+	u8 gf_mode;
+	u8 rifs_mode;
+	__le16 ht_op_info3;
+	__le16 ht_op_info2;
+	u8 ht_op_info1;
+	u8 short_preamble;
+	u8 short_slot;
+	u8 vht_width;
+	u8 vht_center_ch1;
+	u8 vht_center_ch2;
+	__le16 vht_basic_mcs;
+	u8 tx_nss;
+	u8 rx_nss;
+} __packed;
+
+struct mt7615_bss_info_req {
+	u8 bss_idx;
+	u8 conn_state;		/* 0: connected, 1: disconnected */
+	u8 op_mode;		/* 0: infrastructure */
+	u8 ssid_len;
+	u8 ssid[IEEE80211_MAX_SSID_LEN];
+	u8 bssid[ETH_ALEN];
+	u8 qos;
+	u8 version;
+	__le16 op_rates;
+	__le16 basic_rates;
+	u8 ap_sta_idx;
+	u8 rsv0;
+	__le16 default_rate;	/* for management frames */
+	u8 nonht_phy;
+	u8 auth_mode;
+	u8 enc_status;
+	u8 phy_types;
+	u8 wapi;
+	u8 ap_mode;
+	u8 bmc_wlan_idx;
+	u8 hidden_ssid;
+	u8 disconnect_thr;
+	u8 iot_ap;
+	u8 rsv1[2];
+	__le32 priv;
+	struct mt7615_bss_rlm_param rlm;
+	u8 dbdc_band;
+	u8 wmm_set;
+	u8 dbdc_action;
+	u8 nss;
+	u8 rsv2[2];
+	u8 he_op[3];
+	u8 bss_color;
+	__le16 he_basic_mcs;
+	u8 max_bssid_ind;
+	u8 mbssid_idx;
+	__le64 iot_ap_act;
+	u8 rsv3[4];
+} __packed;
+
+enum {
+	MT7615_PHY_HR_DSSS,
+	MT7615_PHY_ERP,
+	MT7615_PHY_ERP_P2P,
+	MT7615_PHY_OFDM,
+	MT7615_PHY_HT,
+	MT7615_PHY_VHT,
+};
+
+/* rate set bit and rate code of each legacy rate, by bitrate */
+static const struct {
+	u16 bitrate;
+	u8 bit;
+	u8 code;
+} mt7615_legacy_rates[] = {
+	{  10,  0, 0x00 }, {  20,  1, 0x01 }, {  55,  2, 0x02 },
+	{ 110,  3, 0x03 }, {  60,  6, 0x4b }, {  90,  7, 0x4f },
+	{ 120,  8, 0x4a }, { 180,  9, 0x4e }, { 240, 10, 0x49 },
+	{ 360, 11, 0x4d }, { 480, 12, 0x48 }, { 540, 13, 0x4c },
+};
+
+static u16 mt7615_mcu_rate_set(struct ieee80211_supported_band *sband,
+			       u32 rates, u16 *lowest_code)
+{
+	u16 set = 0, lowest = U16_MAX;
+	int i, j;
+
+	for (i = 0; i < sband->n_bitrates; i++) {
+		if (!(rates & BIT(i)))
+			continue;
+
+		for (j = 0; j < ARRAY_SIZE(mt7615_legacy_rates); j++) {
+			if (mt7615_legacy_rates[j].bitrate !=
+			    sband->bitrates[i].bitrate)
+				continue;
+
+			set |= BIT(mt7615_legacy_rates[j].bit);
+			if (sband->bitrates[i].bitrate < lowest) {
+				lowest = sband->bitrates[i].bitrate;
+				if (lowest_code)
+					*lowest_code = mt7615_legacy_rates[j].code;
+			}
+		}
+	}
+
+	return set;
+}
+
+int mt7615_mcu_set_bss_conn(struct mt7615_phy *phy, struct ieee80211_vif *vif)
+{
+	struct cfg80211_chan_def *chandef = &phy->mt76->chandef;
+	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
+	struct ieee80211_bss_conf *conf = &vif->bss_conf;
+	enum nl80211_band band = chandef->chan->band;
+	struct ieee80211_supported_band *sband;
+	struct mt7615_dev *dev = phy->dev;
+	u8 nss = hweight8(phy->mt76->antenna_mask);
+	struct mt7615_bss_info_req req = {
+		.bss_idx = mvif->mt76.idx,
+		.conn_state = !vif->cfg.assoc,
+		.ssid_len = vif->cfg.ssid_len,
+		.qos = conf->qos,
+		.ap_sta_idx = 0xff,
+		.bmc_wlan_idx = mvif->sta.wcid.idx,
+		.dbdc_band = 4,		/* by the band of the channel */
+		.wmm_set = mvif->mt76.wmm_idx,
+		.nss = nss,
+		.rlm = {
+			.bss_idx = mvif->mt76.idx,
+			.band = band == NL80211_BAND_2GHZ ? 1 : 2,
+			.pri_ch = chandef->chan->hw_value,
+			.erp_prot = conf->use_cts_prot,
+			.ht_prot = conf->ht_operation_mode &
+				   IEEE80211_HT_OP_MODE_PROTECTION,
+			.gf_mode = !!(conf->ht_operation_mode &
+				      IEEE80211_HT_OP_MODE_NON_GF_STA_PRSNT),
+			.ht_op_info2 = cpu_to_le16(conf->ht_operation_mode),
+			.short_preamble = conf->use_short_preamble,
+			.short_slot = conf->use_short_slot,
+			.tx_nss = nss,
+			.rx_nss = nss,
+		},
+	};
+	u16 default_rate = band == NL80211_BAND_2GHZ ? 0x00 : 0x4b;
+	struct ieee80211_sta *sta;
+	u16 basic;
+
+	BUILD_BUG_ON(sizeof(req) != 116);
+
+	if (vif->type != NL80211_IFTYPE_STATION)
+		return 0;
+
+	sband = phy->mt76->hw->wiphy->bands[band];
+	memcpy(req.ssid, vif->cfg.ssid, vif->cfg.ssid_len);
+	memcpy(req.bssid, conf->bssid, ETH_ALEN);
+
+	basic = mt7615_mcu_rate_set(sband, conf->basic_rates, &default_rate);
+	req.basic_rates = cpu_to_le16(basic);
+	req.rlm.vht_basic_mcs = cpu_to_le16(basic);
+	req.default_rate = cpu_to_le16(default_rate);
+
+	switch (chandef->width) {
+	case NL80211_CHAN_WIDTH_40:
+		req.rlm.sco = chandef->center_freq1 > chandef->chan->center_freq ?
+			      1 : 3;
+		req.rlm.ht_op_info1 = req.rlm.sco | BIT(2);
+		break;
+	case NL80211_CHAN_WIDTH_80:
+	case NL80211_CHAN_WIDTH_160:
+	case NL80211_CHAN_WIDTH_80P80:
+		req.rlm.sco = chandef->center_freq1 > chandef->chan->center_freq ?
+			      1 : 3;
+		req.rlm.ht_op_info1 = req.rlm.sco | BIT(2);
+		req.rlm.vht_width = chandef->width == NL80211_CHAN_WIDTH_80 ?
+				    1 : chandef->width == NL80211_CHAN_WIDTH_160 ?
+				    2 : 3;
+		req.rlm.vht_center_ch1 =
+			ieee80211_frequency_to_channel(chandef->center_freq1);
+		if (chandef->center_freq2)
+			req.rlm.vht_center_ch2 =
+				ieee80211_frequency_to_channel(chandef->center_freq2);
+		break;
+	default:
+		break;
+	}
+
+	rcu_read_lock();
+	sta = vif->cfg.assoc ? ieee80211_find_sta(vif, conf->bssid) : NULL;
+	if (sta) {
+		struct mt7615_sta *msta = (struct mt7615_sta *)sta->drv_priv;
+		u32 rates = sta->deflink.supp_rates[band];
+		u16 ops = mt7615_mcu_rate_set(sband, rates, NULL);
+		bool ofdm = ops & GENMASK(13, 6);
+
+		req.ap_sta_idx = msta->wcid.idx;
+		req.op_rates = cpu_to_le16(ops);
+
+		if (band != NL80211_BAND_2GHZ) {
+			req.nonht_phy = MT7615_PHY_OFDM;
+			req.phy_types = BIT(MT7615_PHY_OFDM);
+		} else {
+			req.nonht_phy = ofdm ? MT7615_PHY_ERP :
+					       MT7615_PHY_HR_DSSS;
+			req.phy_types = BIT(MT7615_PHY_HR_DSSS);
+			if (ofdm)
+				req.phy_types |= BIT(MT7615_PHY_ERP);
+		}
+		if (sta->deflink.ht_cap.ht_supported)
+			req.phy_types |= BIT(MT7615_PHY_HT);
+		if (sta->deflink.vht_cap.vht_supported)
+			req.phy_types |= BIT(MT7615_PHY_VHT);
+	}
+	rcu_read_unlock();
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_BSS_INFO), &req,
+				 sizeof(req), false);
+}
+
 int mt7615_mcu_set_roc(struct mt7615_phy *phy, struct ieee80211_vif *vif,
-		       struct ieee80211_channel *chan, int duration)
+		       struct ieee80211_channel *chan, int duration,
+		       u8 req_type)
 {
 	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
 	struct mt7615_dev *dev = phy->dev;
@@ -2556,8 +2985,12 @@ int mt7615_mcu_set_roc(struct mt7615_phy *phy, struct ieee80211_vif *vif,
 		.max_interval = cpu_to_le32(duration),
 		.primary_chan = chan ? chan->hw_value : 0,
 		.band = chan ? chan->band : 0,
-		.req_type = 2,
+		.req_type = req_type,
 	};
+
+	/* the channel manager numbers the bands from 1 */
+	if (chan && mt7615_firmware_cnm(dev))
+		req.band = chan->band == NL80211_BAND_2GHZ ? 1 : 2;
 
 	phy->roc_grant = false;
 

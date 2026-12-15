@@ -222,10 +222,10 @@ mt7615_fw_debug_set(void *data, u64 val)
 {
 	struct mt7615_dev *dev = data;
 
+	/* a powered down firmware gets it when it is started */
+	dev->fw_debug = val;
 	if (!mt7615_wait_for_mcu_init(dev))
 		return 0;
-
-	dev->fw_debug = val;
 
 	mt7615_mutex_acquire(dev);
 	mt7615_mcu_fw_log_2_host(dev, dev->fw_debug ? 2 : 0);

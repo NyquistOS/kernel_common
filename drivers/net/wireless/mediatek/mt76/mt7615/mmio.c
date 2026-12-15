@@ -139,10 +139,25 @@ static u32 __mt7615_reg_addr(struct mt7615_dev *dev, u32 addr)
 	return mt7615_reg_map(dev, addr);
 }
 
+/*
+ * An SoC WMAC whose power domain is off does not answer on the bus: an
+ * access would stall the interconnect, so refuse it instead.
+ */
+static bool mt7615_reg_powered(struct mt7615_dev *dev, u32 offset)
+{
+	return !WARN_ONCE(test_bit(MT76_STATE_POWER_OFF, &dev->mphy.state),
+			  "register 0x%x accessed while powered off\n", offset);
+}
+
 static u32 mt7615_rr(struct mt76_dev *mdev, u32 offset)
 {
 	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
-	u32 addr = __mt7615_reg_addr(dev, offset);
+	u32 addr;
+
+	if (!mt7615_reg_powered(dev, offset))
+		return ~0;
+
+	addr = __mt7615_reg_addr(dev, offset);
 
 	return dev->bus_ops->rr(mdev, addr);
 }
@@ -150,7 +165,12 @@ static u32 mt7615_rr(struct mt76_dev *mdev, u32 offset)
 static void mt7615_wr(struct mt76_dev *mdev, u32 offset, u32 val)
 {
 	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
-	u32 addr = __mt7615_reg_addr(dev, offset);
+	u32 addr;
+
+	if (!mt7615_reg_powered(dev, offset))
+		return;
+
+	addr = __mt7615_reg_addr(dev, offset);
 
 	dev->bus_ops->wr(mdev, addr, val);
 }
@@ -158,13 +178,18 @@ static void mt7615_wr(struct mt76_dev *mdev, u32 offset, u32 val)
 static u32 mt7615_rmw(struct mt76_dev *mdev, u32 offset, u32 mask, u32 val)
 {
 	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
-	u32 addr = __mt7615_reg_addr(dev, offset);
+	u32 addr;
+
+	if (!mt7615_reg_powered(dev, offset))
+		return ~0;
+
+	addr = __mt7615_reg_addr(dev, offset);
 
 	return dev->bus_ops->rmw(mdev, addr, mask, val);
 }
 
-int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
-		      int irq, const u32 *map)
+struct mt7615_dev *mt7615_mmio_alloc(struct device *pdev,
+				     void __iomem *mem_base, const u32 *map)
 {
 	static const struct mt76_driver_ops drv_ops = {
 		/* txwi_size = txd size + txp size */
@@ -188,15 +213,14 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 	struct ieee80211_ops *ops;
 	struct mt7615_dev *dev;
 	struct mt76_dev *mdev;
-	int ret;
 
 	ops = devm_kmemdup(pdev, &mt7615_ops, sizeof(mt7615_ops), GFP_KERNEL);
 	if (!ops)
-		return -ENOMEM;
+		return ERR_PTR(-ENOMEM);
 
 	mdev = mt76_alloc_device(pdev, sizeof(*dev), ops, &drv_ops);
 	if (!mdev)
-		return -ENOMEM;
+		return ERR_PTR(-ENOMEM);
 
 	dev = container_of(mdev, struct mt7615_dev, mt76);
 	mt76_mmio_init(&dev->mt76, mem_base);
@@ -204,16 +228,13 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 
 	dev->reg_map = map;
 	dev->ops = ops;
-	mdev->rev = (mt76_rr(dev, MT_HW_CHIPID) << 16) |
-		    (mt76_rr(dev, MT_HW_REV) & 0xff);
-	dev_dbg(mdev->dev, "ASIC revision: %04x\n", mdev->rev);
 
 	dev->bus_ops = dev->mt76.bus;
 	bus_ops = devm_kmemdup(dev->mt76.dev, dev->bus_ops, sizeof(*bus_ops),
 			       GFP_KERNEL);
 	if (!bus_ops) {
-		ret = -ENOMEM;
-		goto err_free_dev;
+		mt76_free_device(&dev->mt76);
+		return ERR_PTR(-ENOMEM);
 	}
 
 	bus_ops->rr = mt7615_rr;
@@ -221,10 +242,37 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 	bus_ops->rmw = mt7615_rmw;
 	dev->mt76.bus = bus_ops;
 
+	return dev;
+}
+EXPORT_SYMBOL_GPL(mt7615_mmio_alloc);
+
+int mt7615_mmio_request_irq(struct mt7615_dev *dev, int irq,
+			    unsigned long flags)
+{
+	return devm_request_irq(dev->mt76.dev, irq, mt7615_irq_handler,
+				flags, KBUILD_MODNAME, dev);
+}
+EXPORT_SYMBOL_GPL(mt7615_mmio_request_irq);
+
+int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
+		      int irq, const u32 *map)
+{
+	struct mt7615_dev *dev;
+	struct mt76_dev *mdev;
+	int ret;
+
+	dev = mt7615_mmio_alloc(pdev, mem_base, map);
+	if (IS_ERR(dev))
+		return PTR_ERR(dev);
+
+	mdev = &dev->mt76;
+	mdev->rev = (mt76_rr(dev, MT_HW_CHIPID) << 16) |
+		    (mt76_rr(dev, MT_HW_REV) & 0xff);
+	dev_dbg(mdev->dev, "ASIC revision: %04x\n", mdev->rev);
+
 	mt76_wr(dev, MT_INT_MASK_CSR, 0);
 
-	ret = devm_request_irq(mdev->dev, irq, mt7615_irq_handler,
-			       IRQF_SHARED, KBUILD_MODNAME, dev);
+	ret = mt7615_mmio_request_irq(dev, irq, IRQF_SHARED);
 	if (ret)
 		goto err_free_dev;
 
@@ -256,14 +304,30 @@ static int __init mt7615_init(void)
 	if (IS_ENABLED(CONFIG_MT7622_WMAC)) {
 		ret = platform_driver_register(&mt7622_wmac_driver);
 		if (ret)
-			pci_unregister_driver(&mt7615_pci_driver);
+			goto err_pci;
 	}
+
+	if (IS_ENABLED(CONFIG_MT6765_WMAC)) {
+		ret = platform_driver_register(&mt6765_wmac_driver);
+		if (ret)
+			goto err_mt7622;
+	}
+
+	return 0;
+
+err_mt7622:
+	if (IS_ENABLED(CONFIG_MT7622_WMAC))
+		platform_driver_unregister(&mt7622_wmac_driver);
+err_pci:
+	pci_unregister_driver(&mt7615_pci_driver);
 
 	return ret;
 }
 
 static void __exit mt7615_exit(void)
 {
+	if (IS_ENABLED(CONFIG_MT6765_WMAC))
+		platform_driver_unregister(&mt6765_wmac_driver);
 	if (IS_ENABLED(CONFIG_MT7622_WMAC))
 		platform_driver_unregister(&mt7622_wmac_driver);
 	pci_unregister_driver(&mt7615_pci_driver);

@@ -32,6 +32,13 @@
 #define MT7615_RX_RING_SIZE		1024
 #define MT7615_RX_MCU_RING_SIZE		512
 
+/* The MT6765 WMAC reaches memory only through a small bounce pool */
+#define MT6765_TX_RING_SIZE		512
+#define MT6765_RX_RING_SIZE		256
+#define MT6765_RX_MCU_RING_SIZE		64
+#define MT6765_FW_DL_CHUNK		2048
+#define MT6765_TOKEN_SIZE		1024
+
 #define MT7615_DRV_OWN_RETRY_COUNT	10
 
 #define MT7615_FIRMWARE_CR4		"mediatek/mt7615_cr4.bin"
@@ -50,6 +57,8 @@
 #define MT7663_ROM_PATCH		"mediatek/mt7663pr2h_rebb.bin"
 #define MT7663_FIRMWARE_N9		"mediatek/mt7663_n9_rebb.bin"
 
+#define MT6765_FIRMWARE_N9		"WIFI_RAM_CODE_soc1_0_1_1.bin"
+
 #define MT7615_EEPROM_SIZE		1024
 #define MT7663_EEPROM_SIZE		1536
 #define MT7615_TOKEN_SIZE		4096
@@ -65,6 +74,7 @@
 #define MT7615_CFEND_RATE_DEFAULT	0x49 /* OFDM 24M */
 #define MT7615_CFEND_RATE_11B		0x03 /* 11B LP, 11M */
 
+struct mt7615_dev;
 struct mt7615_vif;
 struct mt7615_sta;
 struct mt7615_dfs_pulse;
@@ -142,6 +152,8 @@ struct mt7615_vif {
 	struct mt76_vif_link mt76; /* must be first */
 	struct mt7615_sta sta;
 	bool sta_added;
+	/* the channel manager firmware takes the four at once */
+	struct ieee80211_tx_queue_params queue_params[IEEE80211_NUM_ACS];
 };
 
 struct mib_stats {
@@ -191,6 +203,7 @@ struct mt7615_phy {
 	struct timer_list roc_timer;
 	wait_queue_head_t roc_wait;
 	bool roc_grant;
+	bool roc_join;		/* the channel is held for a connection */
 
 #ifdef CONFIG_NL80211_TESTMODE
 	struct {
@@ -238,6 +251,17 @@ struct mt7615_mcu_ops {
 				     struct ieee80211_sta *sta);
 };
 
+struct mt7615_soc_ops {
+	/* copy a firmware region to the system RAM the MCU runs it from */
+	int (*emi_write)(struct mt7615_dev *dev, u32 addr, const void *data,
+			 size_t len);
+	/* the firmware stopped answering commands */
+	void (*mcu_timeout)(struct mt7615_dev *dev);
+	/* hand the firmware the regulatory domain and the power limits */
+	int (*set_channel_domain)(struct mt7615_phy *phy);
+	int (*set_rate_txpower)(struct mt7615_phy *phy);
+};
+
 struct mt7615_dev {
 	union { /* must be first */
 		struct mt76_dev mt76;
@@ -254,6 +278,10 @@ struct mt7615_dev {
 	const struct mt7615_mcu_ops *mcu_ops;
 	struct regmap *infracfg;
 	const u32 *reg_map;
+
+	/* glue of a WMAC integrated in a MediaTek SoC subsystem */
+	const struct mt7615_soc_ops *soc_ops;
+	void *soc_priv;
 
 	struct work_struct mcu_work;
 
@@ -355,6 +383,7 @@ extern const u32 mt7663e_reg_map[__MT_BASE_MAX];
 extern const u32 mt7663_usb_sdio_reg_map[__MT_BASE_MAX];
 extern struct pci_driver mt7615_pci_driver;
 extern struct platform_driver mt7622_wmac_driver;
+extern struct platform_driver mt6765_wmac_driver;
 extern const struct mt76_testmode_ops mt7615_testmode_ops;
 
 #ifdef CONFIG_MT7622_WMAC
@@ -369,6 +398,10 @@ static inline int mt7622_wmac_init(struct mt7615_dev *dev)
 int mt7615_thermal_init(struct mt7615_dev *dev);
 int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 		      int irq, const u32 *map);
+struct mt7615_dev *mt7615_mmio_alloc(struct device *pdev,
+				     void __iomem *mem_base, const u32 *map);
+int mt7615_mmio_request_irq(struct mt7615_dev *dev, int irq,
+			    unsigned long flags);
 u32 mt7615_reg_map(struct mt7615_dev *dev, u32 addr);
 
 u32 mt7615_reg_map(struct mt7615_dev *dev, u32 addr);
@@ -392,6 +425,9 @@ int mt7615_wait_pdma_busy(struct mt7615_dev *dev);
 int mt7615_dma_init(struct mt7615_dev *dev);
 void mt7615_dma_start(struct mt7615_dev *dev);
 void mt7615_dma_cleanup(struct mt7615_dev *dev);
+int mt6765_dma_restart(struct mt7615_dev *dev);
+void mt6765_dma_halt(struct mt7615_dev *dev);
+void mt6765_dma_stop(struct mt7615_dev *dev);
 int mt7615_mcu_init(struct mt7615_dev *dev);
 bool mt7615_wait_for_mcu_init(struct mt7615_dev *dev);
 void mt7615_mac_set_rates(struct mt7615_phy *phy, struct mt7615_sta *sta,
@@ -400,6 +436,9 @@ void mt7615_mac_set_rates(struct mt7615_phy *phy, struct mt7615_sta *sta,
 void mt7615_pm_wake_work(struct work_struct *work);
 void mt7615_pm_power_save_work(struct work_struct *work);
 int mt7615_mcu_set_chan_info(struct mt7615_phy *phy, int cmd);
+int mt7615_mcu_set_channel_domain(struct mt7615_phy *phy);
+int mt7615_mcu_set_rate_txpower(struct mt7615_phy *phy);
+int mt7615_mcu_set_bss_wmm(struct mt7615_dev *dev, struct ieee80211_vif *vif);
 int mt7615_mcu_set_wmm(struct mt7615_dev *dev, u8 queue,
 		       const struct ieee80211_tx_queue_params *params);
 void mt7615_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb);
@@ -409,6 +448,21 @@ int mt7615_mcu_fw_log_2_host(struct mt7615_dev *dev, u8 ctrl);
 static inline bool mt7615_firmware_offload(struct mt7615_dev *dev)
 {
 	return dev->fw_ver > MT7615_FIRMWARE_V2;
+}
+
+/*
+ * The MT6765 firmware runs the channel manager of the MediaTek connac
+ * drivers: host frames only go out on a channel granted to their BSS.
+ */
+static inline bool mt7615_firmware_cnm(struct mt7615_dev *dev)
+{
+	return is_mt6765(&dev->mt76);
+}
+
+/* an offload firmware with the unified commands, which the MT6765 lacks */
+static inline bool mt7615_firmware_uni(struct mt7615_dev *dev)
+{
+	return mt7615_firmware_offload(dev) && !is_mt6765(&dev->mt76);
 }
 
 static inline u16 mt7615_wtbl_size(struct mt7615_dev *dev)
@@ -458,6 +512,7 @@ void mt7615_init_txpower(struct mt7615_dev *dev,
 			 struct ieee80211_supported_band *sband);
 int mt7615_set_channel(struct mt76_phy *mphy);
 void mt7615_init_work(struct mt7615_dev *dev);
+void mt7615_init_hw_config(struct mt7615_dev *dev);
 
 int mt7615_mcu_restart(struct mt76_dev *dev);
 void mt7615_update_channel(struct mt76_phy *mphy);
@@ -500,6 +555,7 @@ int mt7615_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 
 void mt7615_tx_worker(struct mt76_worker *w);
 void mt7615_tx_token_put(struct mt7615_dev *dev);
+void mt7615_tx_token_flush(struct mt7615_dev *dev);
 bool mt7615_rx_check(struct mt76_dev *mdev, void *data, int len);
 void mt7615_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
 			 struct sk_buff *skb, u32 *info);
@@ -522,8 +578,17 @@ int mt7615_mcu_apply_tx_dpd(struct mt7615_phy *phy);
 int mt7615_dfs_init_radar_detector(struct mt7615_phy *phy);
 int mt7615_mcu_set_protection(struct mt7615_phy *phy, struct ieee80211_vif *vif,
 			      u8 ht_mode, bool use_cts_prot);
+/* CMD_CH_PRIVILEGE request types */
+enum {
+	MT7615_ROC_REQ_JOIN,
+	MT7615_ROC_REQ_P2P_LISTEN,
+	MT7615_ROC_REQ_OFFCHANNEL_TX,
+};
+
+int mt7615_mcu_set_bss_conn(struct mt7615_phy *phy, struct ieee80211_vif *vif);
 int mt7615_mcu_set_roc(struct mt7615_phy *phy, struct ieee80211_vif *vif,
-		       struct ieee80211_channel *chan, int duration);
+		       struct ieee80211_channel *chan, int duration,
+		       u8 req_type);
 
 int mt7615_init_debugfs(struct mt7615_dev *dev);
 int mt7615_mcu_wait_response(struct mt7615_dev *dev, int cmd, int seq);

@@ -72,6 +72,7 @@ enum mt7615_reg_base {
 
 #define MT_PDMA_SLP_PROT		MT_HIF(0x154)
 #define MT_PDMA_AXI_SLPPROT_ENABLE	BIT(0)
+#define MT_PDMA_AXI_RREADY_FORCE_HIGH	BIT(1)
 #define MT_PDMA_AXI_SLPPROT_RDY		BIT(16)
 
 #define MT_PDMA_BUSY_STATUS		MT_HIF(0x168)
@@ -130,10 +131,21 @@ enum mt7615_reg_base {
 #define MT_WPDMA_GLO_CFG_SW_RESET	BIT(24)
 #define MT_WPDMA_GLO_CFG_FIRST_TOKEN_ONLY	BIT(26)
 #define MT_WPDMA_GLO_CFG_OMIT_TX_INFO	BIT(28)
+#define MT_WPDMA_GLO_CFG_CLK_GATE_DIS	BIT(30)
 
 #define MT_WPDMA_RST_IDX		MT_HIF(0x20c)
 
 #define MT_WPDMA_MEM_RNG_ERR		MT_HIF(0x224)
+#define MT6765_WPDMA_PAUSE_TX_Q		MT_HIF(0x224)
+
+#define MT6765_WPDMA_APSRC_ACK_LOCK	MT_HIF(0x160)
+#define MT6765_WPDMA_APSRC_ACK_LOCK_SLPPROT	BIT(4)
+
+/* RX pause thresholds, two rings per register */
+#define MT6765_WPDMA_PAUSE_RX_Q_TH10	MT_HIF(0x260)
+#define MT6765_WPDMA_PAUSE_RX_Q_TH32	MT_HIF(0x264)
+#define MT6765_WPDMA_PAUSE_RX_Q_TH_LO	GENMASK(15, 0)
+#define MT6765_WPDMA_PAUSE_RX_Q_TH_HI	GENMASK(31, 16)
 
 #define MT_MCU_CMD			MT_HIF(0x234)
 #define MT_MCU_CMD_CLEAR_FW_OWN		BIT(0)
@@ -161,6 +173,8 @@ enum mt7615_reg_base {
 
 #define MT_CSR(ofs)			((dev)->reg_map[MT_CSR_BASE] + (ofs))
 #define MT_CONN_HIF_ON_LPCTL		MT_CSR(0x000)
+#define MT_CONN_HIF_ON_IRQ_ENA		MT_CSR(0x008)
+#define MT_CONN_HIF_ON_IRQ_ENA_HOST	BIT(0)
 
 #define MT_PLE(ofs)			((dev)->reg_map[MT_PLE_BASE] + (ofs))
 

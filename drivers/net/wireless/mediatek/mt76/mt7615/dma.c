@@ -51,6 +51,20 @@ mt7615_init_tx_queues(struct mt7615_dev *dev)
 	if (ret)
 		return ret;
 
+	if (is_mt6765(&dev->mt76)) {
+		/* one data ring for every AC, like the MT7615 */
+		ret = mt76_connac_init_tx_queues(&dev->mphy, 0,
+						 MT6765_TX_RING_SIZE,
+						 MT_TX_RING_BASE, NULL, 0);
+		if (ret)
+			return ret;
+
+		return mt76_init_mcu_queue(&dev->mt76, MT_MCUQ_WM,
+					   MT7622_TXQ_MCU,
+					   MT7615_TX_MCU_RING_SIZE,
+					   MT_TX_RING_BASE);
+	}
+
 	if (!is_mt7615(&dev->mt76))
 		return mt7622_init_tx_queues_multi(dev);
 
@@ -198,8 +212,74 @@ static void mt7663_dma_sched_init(struct mt7615_dev *dev)
 	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_SCHED_SET1), 0xedcba987);
 }
 
+static void mt6765_dma_sched_init(struct mt7615_dev *dev)
+{
+	int i;
+
+	mt76_rmw(dev, MT_DMA_SHDL(MT_DMASHDL_PKT_MAX_SIZE),
+		 MT_DMASHDL_PKT_MAX_SIZE_PLE | MT_DMASHDL_PKT_MAX_SIZE_PSE,
+		 FIELD_PREP(MT_DMASHDL_PKT_MAX_SIZE_PLE, 1) |
+		 FIELD_PREP(MT_DMASHDL_PKT_MAX_SIZE_PSE, 0x18));
+
+	/* all data goes through ring 0 and group 0: refill group 0 only */
+	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_REFILL), 0xfffe0000);
+
+	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_GROUP_QUOTA(0)),
+		FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MIN, 0x3) |
+		FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MAX, 0xfff));
+	for (i = 1; i < 15; i++)
+		mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_GROUP_QUOTA(i)), 0);
+
+	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_Q_MAP(0)), 0);
+}
+
+static void mt6765_dma_config(struct mt7615_dev *dev)
+{
+	/*
+	 * The descriptors carry no TX info dword: with OMIT_TX_INFO clear
+	 * the engine would put one in front of every packet, which the
+	 * download agent cannot parse.
+	 */
+	mt76_rmw(dev, MT_WPDMA_GLO_CFG,
+		 MT_WPDMA_GLO_CFG_TX_DMA_EN |
+		 MT_WPDMA_GLO_CFG_RX_DMA_EN |
+		 MT_WPDMA_GLO_CFG_DMA_BURST_SIZE |
+		 MT_WPDMA_GLO_CFG_BIG_ENDIAN |
+		 MT_WPDMA_GLO_CFG_BYPASS_TX_SCH |
+		 MT_WPDMA_GLO_CFG_MULTI_DMA_EN |
+		 MT_WPDMA_GLO_CFG_OMIT_TX_INFO,
+		 FIELD_PREP(MT_WPDMA_GLO_CFG_DMA_BURST_SIZE, 0x3) |
+		 MT_WPDMA_GLO_CFG_TX_WRITEBACK_DONE |
+		 FIELD_PREP(MT_WPDMA_GLO_CFG_MULTI_DMA_EN, 0x2) |
+		 MT_WPDMA_GLO_CFG_FIFO_LITTLE_ENDIAN |
+		 MT_WPDMA_GLO_CFG_OMIT_TX_INFO |
+		 MT_WPDMA_GLO_CFG_CLK_GATE_DIS);
+
+	mt76_wr(dev, MT6765_WPDMA_PAUSE_TX_Q, 0);
+	mt76_set(dev, MT6765_WPDMA_APSRC_ACK_LOCK,
+		 MT6765_WPDMA_APSRC_ACK_LOCK_SLPPROT);
+
+	/* route the WFDMA interrupt to the host */
+	mt76_wr(dev, MT_CONN_HIF_ON_IRQ_ENA, MT_CONN_HIF_ON_IRQ_ENA_HOST);
+}
+
 void mt7615_dma_start(struct mt7615_dev *dev)
 {
+	if (is_mt6765(&dev->mt76)) {
+		u32 th = FIELD_PREP(MT6765_WPDMA_PAUSE_RX_Q_TH_LO, 2) |
+			 FIELD_PREP(MT6765_WPDMA_PAUSE_RX_Q_TH_HI, 2);
+
+		mt6765_dma_sched_init(dev);
+		mt76_wr(dev, MT6765_WPDMA_PAUSE_RX_Q_TH10, th);
+		mt76_wr(dev, MT6765_WPDMA_PAUSE_RX_Q_TH32, th);
+		mt76_wr(dev, MT_MCU2HOST_INT_ENABLE, MT7663_MCU_CMD_ERROR_MASK);
+
+		mt76_set(dev, MT_WPDMA_GLO_CFG,
+			 MT_WPDMA_GLO_CFG_TX_DMA_EN |
+			 MT_WPDMA_GLO_CFG_RX_DMA_EN);
+		return;
+	}
+
 	/* start dma engine */
 	mt76_set(dev, MT_WPDMA_GLO_CFG,
 		 MT_WPDMA_GLO_CFG_TX_DMA_EN |
@@ -220,10 +300,18 @@ void mt7615_dma_start(struct mt7615_dev *dev)
 int mt7615_dma_init(struct mt7615_dev *dev)
 {
 	int rx_ring_size = MT7615_RX_RING_SIZE;
+	int rx_mcu_ring_size = MT7615_RX_MCU_RING_SIZE;
 	u32 mask;
 	int ret;
 
 	mt76_dma_attach(&dev->mt76);
+
+	if (is_mt6765(&dev->mt76)) {
+		rx_ring_size = MT6765_RX_RING_SIZE;
+		rx_mcu_ring_size = MT6765_RX_MCU_RING_SIZE;
+		mt6765_dma_config(dev);
+		goto reset;
+	}
 
 	mt76_wr(dev, MT_WPDMA_GLO_CFG,
 		MT_WPDMA_GLO_CFG_TX_WRITEBACK_DONE |
@@ -255,6 +343,10 @@ int mt7615_dma_init(struct mt7615_dev *dev)
 		mt76_clear(dev, 0x7000, BIT(23));
 	}
 
+	if (!is_mt7615(&dev->mt76))
+		rx_ring_size /= 2;
+
+reset:
 	mt76_wr(dev, MT_WPDMA_RST_IDX, ~0);
 
 	ret = mt7615_init_tx_queues(dev);
@@ -263,13 +355,10 @@ int mt7615_dma_init(struct mt7615_dev *dev)
 
 	/* init rx queues */
 	ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_MCU], 1,
-			       MT7615_RX_MCU_RING_SIZE, MT_RX_BUF_SIZE,
+			       rx_mcu_ring_size, MT_RX_BUF_SIZE,
 			       MT_RX_RING_BASE);
 	if (ret)
 		return ret;
-
-	if (!is_mt7615(&dev->mt76))
-	    rx_ring_size /= 2;
 
 	ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_MAIN], 0,
 			       rx_ring_size, MT_RX_BUF_SIZE, MT_RX_RING_BASE);
@@ -303,6 +392,78 @@ int mt7615_dma_init(struct mt7615_dev *dev)
 	mt7615_dma_start(dev);
 
 	return 0;
+}
+
+/*
+ * The MT6765 WMAC loses its state whenever CONNSYS powers it down: program
+ * the engine and the rings allocated by mt7615_dma_init() again.
+ */
+int mt6765_dma_restart(struct mt7615_dev *dev)
+{
+	int i;
+
+	mt6765_dma_config(dev);
+	mt76_wr(dev, MT_WPDMA_RST_IDX, ~0);
+
+	for (i = 0; i < __MT_TXQ_MAX; i++)
+		mt76_queue_reset(dev, dev->mphy.q_tx[i], true);
+
+	for (i = 0; i < __MT_MCUQ_MAX; i++)
+		mt76_queue_reset(dev, dev->mt76.q_mcu[i], true);
+
+	mt76_for_each_q_rx(&dev->mt76, i)
+		mt76_queue_rx_reset(dev, i);
+
+	mt76_wr(dev, MT_DELAY_INT_CFG, 0);
+	mt76_wr(dev, MT_INT_MASK_CSR, dev->mt76.mmio.irqmask);
+
+	mt7615_dma_start(dev);
+
+	return 0;
+}
+
+/*
+ * Stop the engine and its interrupts, and wait for the transfers in flight:
+ * the WMAC is a bus master that must be idle before CONNSYS loses power.
+ */
+void mt6765_dma_halt(struct mt7615_dev *dev)
+{
+	mt76_wr(dev, MT_INT_MASK_CSR, 0);
+	mt76_wr(dev, MT_CONN_HIF_ON_IRQ_ENA, 0);
+
+	mt76_clear(dev, MT_WPDMA_GLO_CFG,
+		   MT_WPDMA_GLO_CFG_TX_DMA_EN | MT_WPDMA_GLO_CFG_RX_DMA_EN);
+	if (!mt76_poll_msec(dev, MT_WPDMA_GLO_CFG,
+			    MT_WPDMA_GLO_CFG_TX_DMA_BUSY |
+			    MT_WPDMA_GLO_CFG_RX_DMA_BUSY, 0, 100)) {
+		/*
+		 * A read it cannot complete must not hold the bus: accept
+		 * the read data until CONNSYS powers the WMAC down.
+		 */
+		dev_warn(dev->mt76.dev, "WFDMA still busy\n");
+		mt76_set(dev, MT_PDMA_SLP_PROT, MT_PDMA_AXI_RREADY_FORCE_HIGH);
+	}
+}
+
+/* Stop the engine and give back every buffer; the rings stay allocated. */
+void mt6765_dma_stop(struct mt7615_dev *dev)
+{
+	int i;
+
+	mt6765_dma_halt(dev);
+
+	for (i = 0; i < __MT_TXQ_MAX; i++)
+		mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[i], true);
+
+	for (i = 0; i < __MT_MCUQ_MAX; i++)
+		mt76_queue_tx_cleanup(dev, dev->mt76.q_mcu[i], true);
+
+	mt76_wr(dev, MT_WPDMA_RST_IDX, ~0);
+
+	mt7615_tx_token_flush(dev);
+
+	mt76_for_each_q_rx(&dev->mt76, i)
+		mt76_queue_rx_cleanup(dev, &dev->mt76.q_rx[i]);
 }
 
 void mt7615_dma_cleanup(struct mt7615_dev *dev)

@@ -1946,6 +1946,10 @@ void mt7615_update_channel(struct mt76_phy *mphy)
 {
 	struct mt7615_dev *dev = container_of(mphy->dev, struct mt7615_dev, mt76);
 
+	/* a survey dump comes in for a stopped device as well */
+	if (test_bit(MT76_STATE_POWER_OFF, &dev->mphy.state))
+		return;
+
 	if (mt76_connac_pm_wake(&dev->mphy, &dev->pm))
 		return;
 
@@ -2102,6 +2106,20 @@ void mt7615_tx_token_put(struct mt7615_dev *dev)
 	idr_destroy(&dev->mt76.token);
 }
 EXPORT_SYMBOL_GPL(mt7615_tx_token_put);
+
+/* Hand back every frame the hardware still owned; the device keeps running */
+void mt7615_tx_token_flush(struct mt7615_dev *dev)
+{
+	struct mt76_txwi_cache *txwi;
+	int id;
+
+	idr_for_each_entry(&dev->mt76.token, txwi, id) {
+		txwi = mt76_token_put(&dev->mt76, id);
+		if (txwi)
+			mt7615_txwi_free(dev, txwi);
+	}
+}
+EXPORT_SYMBOL_GPL(mt7615_tx_token_flush);
 
 static void mt7615_dfs_stop_radar_detector(struct mt7615_phy *phy)
 {
