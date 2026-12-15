@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6765-connsys.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek CONNSYS connectivity subsystem
+
+maintainers:
+  - Iscle <albertiscle9@gmail.com>
+
+description:
+  CONNSYS is the connectivity subsystem of MediaTek SoCs such as the
+  MT6765. Its MCU runs the Bluetooth and Wi-Fi radios of an A-die
+  connected to the SoC. The host powers the subsystem, places the MCU's
+  firmware in a carve-out of the AP memory and talks to the MCU through
+  the BTIF, a byte stream interface, over which Bluetooth HCI traffic
+  also flows. The Wi-Fi function is described by its own node, which
+  refers to this one.
+
+properties:
+  compatible:
+    const: mediatek,mt6765-connsys
+
+  reg:
+    items:
+      - description: MCU configuration registers
+      - description: always-on misc registers of the subsystem (TOP_MISC_OFF)
+      - description: misc registers of the subsystem (TOP_MISC_ON)
+      - description: BTIF registers
+
+  reg-names:
+    items:
+      - const: mcu
+      - const: top-misc-off
+      - const: top-misc-on
+      - const: btif
+
+  interrupts:
+    items:
+      - description: BTIF interrupt
+      - description: wakeup request of the MCU while it sleeps (BGF)
+      - description: watchdog of the MCU
+
+  interrupt-names:
+    items:
+      - const: btif
+      - const: bgf
+      - const: wdt
+
+  clocks:
+    items:
+      - description: BTIF clock
+
+  clock-names:
+    items:
+      - const: btif
+
+  power-domains:
+    maxItems: 1
+
+  resets:
+    items:
+      - description: MCU reset
+
+  reset-names:
+    items:
+      - const: mcu
+
+  memory-region:
+    description:
+      Memory for the firmware of the subsystem, aligned to 16 MiB.
+    maxItems: 1
+
+  mediatek,infracfg:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The infracfg system controller, which maps the AP memory into the
+      address space of the subsystem.
+
+  pinctrl-names:
+    items:
+      - const: default
+      - const: active
+
+  vcn18-supply:
+    description: 1.8 V supply of the A-die
+
+  vcn28-supply:
+    description: 2.8 V supply of the eFuse, used during the calibration
+
+  vcn33-bt-supply:
+    description: 3.3 V supply of the Bluetooth RF
+
+  mediatek,co-clock:
+    type: boolean
+    description:
+      The subsystem shares the crystal of the PMIC instead of having its
+      own.
+
+  mediatek,bt-tssi-from-wifi:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Mode in which the Bluetooth TX power is controlled with the Wi-Fi
+      TSSI, 0 for none.
+
+  mediatek,bt-tssi-target:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Target of the Bluetooth TX power control from the Wi-Fi TSSI.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+  - clocks
+  - clock-names
+  - power-domains
+  - resets
+  - reset-names
+  - memory-region
+  - mediatek,infracfg
+  - pinctrl-0
+  - pinctrl-1
+  - pinctrl-names
+  - vcn18-supply
+  - vcn28-supply
+  - vcn33-bt-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mt6765-clk.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/power/mt6765-power.h>
+    #include <dt-bindings/reset/mediatek,mt6765-resets.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        connsys@18002000 {
+            compatible = "mediatek,mt6765-connsys";
+            reg = <0 0x18002000 0 0x1000>,
+                  <0 0x180b1000 0 0x1000>,
+                  <0 0x180c1000 0 0x1000>,
+                  <0 0x1100c000 0 0x1000>;
+            reg-names = "mcu", "top-misc-off", "top-misc-on", "btif";
+            interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>,
+                         <GIC_SPI 267 IRQ_TYPE_LEVEL_LOW>,
+                         <GIC_SPI 269 IRQ_TYPE_LEVEL_LOW>;
+            interrupt-names = "btif", "bgf", "wdt";
+            clocks = <&infracfg CLK_IFR_BTIF>;
+            clock-names = "btif";
+            power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
+            resets = <&watchdog MT6765_TOPRGU_CONN_MCU_RST>;
+            reset-names = "mcu";
+            memory-region = <&connsys_mem>;
+            mediatek,infracfg = <&infracfg>;
+            pinctrl-names = "default", "active";
+            pinctrl-0 = <&connsys_off_pins>;
+            pinctrl-1 = <&connsys_on_pins>;
+            vcn18-supply = <&mt6357_vcn18_reg>;
+            vcn28-supply = <&mt6357_vcn28_reg>;
+            vcn33-bt-supply = <&mt6357_vcn33_bt_reg>;
+            mediatek,co-clock;
+            mediatek,bt-tssi-from-wifi = <3>;
+            mediatek,bt-tssi-target = <3776>;
+        };
+    };
