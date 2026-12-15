@@ -402,7 +402,12 @@ void mt76_connac_mcu_sta_basic_tlv(struct mt76_dev *dev, struct sk_buff *skb,
 	switch (vif->type) {
 	case NL80211_IFTYPE_MESH_POINT:
 	case NL80211_IFTYPE_AP:
-		if (vif->p2p && !is_mt7921(dev))
+		/*
+		 * The channel manager firmware of the MT6765 has a soft AP on
+		 * its P2P network, as the vendor driver does: its stations
+		 * are group clients.
+		 */
+		if ((vif->p2p || is_mt6765(dev)) && !is_mt7921(dev))
 			conn_type = CONNECTION_P2P_GC;
 		else
 			conn_type = CONNECTION_INFRA_STA;
