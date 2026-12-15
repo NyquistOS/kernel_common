@@ -1799,3 +1799,9 @@
 &watchdog {
 	/delete-property/ interrupts;
 };
+
+/* Wi-Fi: the WMAC of CONNSYS, with its power amplifier on VCN33 */
+&wifi {
+	vcn33-supply = <&mt6357_vcn33_wifi_reg>;
+	status = "okay";
+};
