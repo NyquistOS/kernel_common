@@ -312,6 +312,14 @@
 			alloc-ranges = <0 0x40000000 0 0x80000000>;
 			no-map;
 		};
+
+		/* Wi-Fi DMA: the WMAC only reaches the buffers bounced here */
+		wifi_dma_pool: wifi-dma-pool {
+			compatible = "restricted-dma-pool";
+			size = <0 0x800000>;
+			alignment = <0 0x1000000>;
+			alloc-ranges = <0 0x40000000 0 0x80000000>;
+		};
 	};
 
 	timer {
@@ -990,6 +998,16 @@
 			clock-names = "apb", "smi";
 			mediatek,smi = <&smi_common>;
 			power-domains = <&spm MT6765_POWER_DOMAIN_VCODEC>;
+		};
+
+		/* the WMAC's window covers the CONNSYS registers too */
+		wifi: wifi@18000000 {
+			compatible = "mediatek,mt6765-wmac";
+			reg = <0 0x18000000 0 0x100000>;
+			interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
+			memory-region = <&wifi_dma_pool>;
+			mediatek,connsys = <&connsys>;
+			status = "disabled";
 		};
 
 		connsys: connsys@18002000 {
