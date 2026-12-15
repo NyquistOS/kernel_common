@@ -1092,6 +1092,24 @@
 	status = "okay";
 };
 
+/*
+ * CONNSYS: Bluetooth and Wi-Fi. The P30 shares the PMIC's crystal with
+ * the subsystem (co-clock), and Bluetooth takes its TX power control from
+ * the Wi-Fi TSSI (mode 3, target 3776), as the stock WMT_SOC.cfg sets.
+ */
+&connsys {
+	pinctrl-names = "default", "active";
+	pinctrl-0 = <&connsys_off_pins>;
+	pinctrl-1 = <&connsys_on_pins>;
+	vcn18-supply = <&mt6357_vcn18_reg>;
+	vcn28-supply = <&mt6357_vcn28_reg>;
+	vcn33-bt-supply = <&mt6357_vcn33_bt_reg>;
+	mediatek,co-clock;
+	mediatek,bt-tssi-from-wifi = <3>;
+	mediatek,bt-tssi-target = <3776>;
+	status = "okay";
+};
+
 &cpu0 {
 	operating-points-v2 = <&cluster0_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
@@ -1406,6 +1424,40 @@
 };
 
 &pio {
+	/* the A-die interface, as GPIOs while CONNSYS is off */
+	connsys_off_pins: connsys-0 {
+		adie-pins {
+			pinmux = <PINMUX_GPIO113__FUNC_GPIO113>,
+				 <PINMUX_GPIO114__FUNC_GPIO114>,
+				 <PINMUX_GPIO115__FUNC_GPIO115>,
+				 <PINMUX_GPIO116__FUNC_GPIO116>,
+				 <PINMUX_GPIO117__FUNC_GPIO117>,
+				 <PINMUX_GPIO118__FUNC_GPIO118>,
+				 <PINMUX_GPIO119__FUNC_GPIO119>,
+				 <PINMUX_GPIO120__FUNC_GPIO120>,
+				 <PINMUX_GPIO121__FUNC_GPIO121>;
+		};
+	};
+
+	connsys_on_pins: connsys-1 {
+		/* drive-strength is the raw driving setting here: 1 */
+		clk-data-pins {
+			pinmux = <PINMUX_GPIO113__FUNC_CONN_TOP_CLK>,
+				 <PINMUX_GPIO114__FUNC_CONN_TOP_DATA>,
+				 <PINMUX_GPIO115__FUNC_CONN_BT_CLK>,
+				 <PINMUX_GPIO116__FUNC_CONN_BT_DATA>;
+			drive-strength = <1>;
+		};
+
+		ctrl-pins {
+			pinmux = <PINMUX_GPIO117__FUNC_CONN_WF_CTRL0>,
+				 <PINMUX_GPIO118__FUNC_CONN_WF_CTRL1>,
+				 <PINMUX_GPIO119__FUNC_CONN_WF_CTRL2>,
+				 <PINMUX_GPIO120__FUNC_CONN_WB_PTA>,
+				 <PINMUX_GPIO121__FUNC_CONN_HRST_B>;
+		};
+	};
+
 	disp_pwm_pins: disp-pwm-0 {
 		pwm-pins {
 			pinmux = <PINMUX_GPIO43__FUNC_DISP_PWM>;
