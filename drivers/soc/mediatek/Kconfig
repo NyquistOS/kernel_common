@@ -89,4 +89,23 @@ config MTK_SOCINFO
 	  information about the SoC to the userspace including the
 	  manufacturer name, marketing name and soc name.
 
+config MTK_CONNSYS
+	tristate "MediaTek CONNSYS connectivity subsystem"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF && PM
+	select AUXILIARY_BUS
+	select CRC16
+	select FW_LOADER
+	select MFD_SYSCON
+	select REGMAP
+	help
+	  Support for the connectivity subsystem (CONNSYS) of MediaTek
+	  SoCs such as the MT6765: an MCU with Bluetooth and Wi-Fi radios.
+	  This driver powers the subsystem, loads its firmware, runs its
+	  management protocol over the BTIF link and shares the subsystem
+	  between the Bluetooth and Wi-Fi drivers.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called mtk-connsys.
+
 endmenu
