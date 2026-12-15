@@ -452,6 +452,16 @@ config BT_MTKUART
 	  Say Y here to compile support for MediaTek Bluetooth UART devices
 	  into the kernel or say M to compile it as module (btmtkuart).
 
+config BT_MTKCONNSYS
+	tristate "MediaTek CONNSYS Bluetooth driver"
+	depends on MTK_CONNSYS
+	help
+	  Bluetooth HCI driver for the Bluetooth function of the MediaTek
+	  CONNSYS connectivity subsystem, found in SoCs such as the MT6765.
+
+	  Say Y here to compile support for it into the kernel or say M to
+	  compile it as module (btmtkconnsys).
+
 config BT_QCOMSMD
 	tristate "Qualcomm SMD based HCI support"
 	depends on RPMSG || (COMPILE_TEST && RPMSG=n)
