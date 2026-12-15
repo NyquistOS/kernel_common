@@ -297,6 +297,23 @@
 		method = "smc";
 	};
 
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/*
+		 * CONNSYS memory: firmware, calibration and dumps. The
+		 * subsystem sees the AP memory in 16 MiB pages.
+		 */
+		connsys_mem: connsys-memory {
+			size = <0 0x400000>;
+			alignment = <0 0x1000000>;
+			alloc-ranges = <0 0x40000000 0 0x80000000>;
+			no-map;
+		};
+	};
+
 	timer {
 		compatible = "arm,armv8-timer";
 		interrupt-parent = <&gic>;
@@ -973,6 +990,27 @@
 			clock-names = "apb", "smi";
 			mediatek,smi = <&smi_common>;
 			power-domains = <&spm MT6765_POWER_DOMAIN_VCODEC>;
+		};
+
+		connsys: connsys@18002000 {
+			compatible = "mediatek,mt6765-connsys";
+			reg = <0 0x18002000 0 0x1000>,
+			      <0 0x180b1000 0 0x1000>,
+			      <0 0x180c1000 0 0x1000>,
+			      <0 0x1100c000 0 0x1000>;
+			reg-names = "mcu", "top-misc-off", "top-misc-on", "btif";
+			interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 267 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 269 IRQ_TYPE_LEVEL_LOW>;
+			interrupt-names = "btif", "bgf", "wdt";
+			clocks = <&infracfg CLK_IFR_BTIF>;
+			clock-names = "btif";
+			power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
+			resets = <&watchdog MT6765_TOPRGU_CONN_MCU_RST>;
+			reset-names = "mcu";
+			memory-region = <&connsys_mem>;
+			mediatek,infracfg = <&infracfg>;
+			status = "disabled";
 		};
 
 		camsys: syscon@1a000000 {
