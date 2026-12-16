@@ -362,7 +362,7 @@ static void mt6357_accdet_eint0_event(struct mt6357_accdet *priv, bool ack)
 	}
 	in = val & MT6357_ACCDET_EINT0_MEM_IN;
 
-	/* re-armed for the next transition before the acknowledgement */
+	/* re-armed for the next transition before it is acknowledged */
 	mt6357_accdet_set_eint0_polarity(priv, in);
 	if (ack)
 		mt6357_accdet_ack(priv, MT6357_ACCDET_EINT0_IRQ,
