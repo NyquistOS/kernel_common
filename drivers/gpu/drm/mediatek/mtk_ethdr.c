@@ -181,7 +181,7 @@ void mtk_ethdr_layer_config(struct device *dev, unsigned int idx,
 
 	if (state->base.fb) {
 		alpha_con |= MIXER_ALPHA_AEN;
-		alpha_con |= state->base.alpha & MIXER_ALPHA;
+		alpha_con |= (state->base.alpha >> 8) & MIXER_ALPHA;
 	}
 
 	if (state->base.pixel_blend_mode == DRM_MODE_BLEND_PREMULTI)
