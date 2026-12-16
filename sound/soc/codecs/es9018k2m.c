@@ -1154,9 +1154,9 @@ static int es9018k2m_rate_get(struct snd_kcontrol *kcontrol,
 	mutex_lock(&priv->lock);
 	if (priv->powered && priv->xi_rate &&
 	    !es9018k2m_read_dpll_num(&priv->chip[0], &num))
+		/* FSR = DPLL_NUM * f(XI) / 2^32, rounded */
 		ucontrol->value.integer.value[0] =
-			DIV_ROUND_CLOSEST_ULL((u64)num * priv->xi_rate,
-					      1ULL << 32);
+			((u64)num * priv->xi_rate + BIT_ULL(31)) >> 32;
 	mutex_unlock(&priv->lock);
 
 	return 0;
