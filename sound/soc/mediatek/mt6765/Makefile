@@ -8,3 +8,6 @@ snd-soc-mt6765-afe-y := \
 	mt6765-dai-i2s.o
 
 obj-$(CONFIG_SND_SOC_MT6765) += snd-soc-mt6765-afe.o
+
+# machine driver
+obj-$(CONFIG_SND_SOC_MT6765_MT6357) += mt6765-mt6357.o
