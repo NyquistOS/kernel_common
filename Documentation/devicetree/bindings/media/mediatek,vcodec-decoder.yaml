@@ -16,26 +16,17 @@ description: |+
 properties:
   compatible:
     enum:
+      - mediatek,mt6765-vcodec-dec
       - mediatek,mt8173-vcodec-dec
       - mediatek,mt8183-vcodec-dec
 
   reg:
-    minItems: 11
+    minItems: 8
     maxItems: 11
 
   reg-names:
-    items:
-      - const: misc
-      - const: ld
-      - const: top
-      - const: cm
-      - const: ad
-      - const: av
-      - const: pp
-      - const: hwd
-      - const: hwq
-      - const: hwb
-      - const: hwg
+    minItems: 8
+    maxItems: 11
 
   interrupts:
     maxItems: 1
@@ -88,6 +79,70 @@ required:
   - mediatek,vdecsys
 
 allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - mediatek,mt8173-vcodec-dec
+              - mediatek,mt8183-vcodec-dec
+
+    then:
+      properties:
+        reg:
+          minItems: 11
+
+        reg-names:
+          items:
+            - const: misc
+            - const: ld
+            - const: top
+            - const: cm
+            - const: ad
+            - const: av
+            - const: pp
+            - const: hwd
+            - const: hwq
+            - const: hwb
+            - const: hwg
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - mediatek,mt6765-vcodec-dec
+
+    then:
+      description:
+        The MT6765 decoder has no video co-processor; the CPU programs its
+        H.264, HEVC and MPEG-2 engines directly.
+
+      properties:
+        reg:
+          maxItems: 8
+
+        reg-names:
+          items:
+            - const: misc
+            - const: ld
+            - const: top
+            - const: cm
+            - const: ad
+            - const: av
+            - const: pp
+            - const: hevc
+
+        clocks:
+          maxItems: 1
+
+        clock-names:
+          items:
+            - const: vdec
+
+        mediatek,vpu: false
+        mediatek,scp: false
+
   - if:
       properties:
         compatible:
