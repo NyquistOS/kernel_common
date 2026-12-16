@@ -92,6 +92,10 @@
 /* MT6357_GPIO_MODE3_CLR */
 #define MT6357_GPIO_MODE3_CLEAR_ALL		GENMASK(15, 0)
 
+/* MT6357_SMT_CON1: Schmitt triggers of the audio interface pads */
+#define MT6357_SMT_AUD_MOSI_MASK		GENMASK(7, 4)
+#define MT6357_SMT_AUD_MISO_MASK		GENMASK(11, 8)
+
 /* MT6357_DCXO_CW14 */
 #define MT6357_XO_AUDIO_EN_M_SFT		13
 #define MT6357_XO_AUDIO_EN_M_MASK		BIT(13)
@@ -554,6 +558,8 @@
 #define MT6357_AUD_HS_GAIN_MAX			0x12
 
 /* Registers list */
+/* pad Schmitt triggers */
+#define MT6357_SMT_CON1				0x002C
 /* gpio direction */
 #define MT6357_GPIO_DIR0			0x0088
 /* mosi */

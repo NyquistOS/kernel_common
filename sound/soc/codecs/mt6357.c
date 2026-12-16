@@ -24,7 +24,12 @@ static void set_playback_gpio(struct mt6357_priv *priv, bool enable)
 			     MT6357_GPIO9_MODE_SET_AUD_DAT_MOSI0 |
 			     MT6357_GPIO10_MODE_SET_AUD_DAT_MOSI1 |
 			     MT6357_GPIO11_MODE_SET_AUD_SYNC_MOSI);
+		/* the pads' inputs through Schmitt triggers, for the 26 MHz clock */
+		regmap_set_bits(priv->regmap, MT6357_SMT_CON1,
+				MT6357_SMT_AUD_MOSI_MASK);
 	} else {
+		regmap_clear_bits(priv->regmap, MT6357_SMT_CON1,
+				  MT6357_SMT_AUD_MOSI_MASK);
 		/* pad_aud_*_mosi are GPIO mode after clear and set them to dir input
 		 * reason:
 		 * pad_aud_dat_mosi*, because the pin is used as boot strap
@@ -51,7 +56,12 @@ static void set_capture_gpio(struct mt6357_priv *priv, bool enable)
 			     MT6357_GPIO13_MODE_SET_AUD_DAT_MISO0 |
 			     MT6357_GPIO14_MODE_SET_AUD_DAT_MISO1 |
 			     MT6357_GPIO15_MODE_SET_AUD_SYNC_MISO);
+		/* the pads' Schmitt triggers, as for the downlink's */
+		regmap_set_bits(priv->regmap, MT6357_SMT_CON1,
+				MT6357_SMT_AUD_MISO_MASK);
 	} else {
+		regmap_clear_bits(priv->regmap, MT6357_SMT_CON1,
+				  MT6357_SMT_AUD_MISO_MASK);
 		/* pad_aud_*_mosi are GPIO mode after clear and set them to dir input
 		 * reason:
 		 * pad_aud_clk_miso, because when playback only the miso_clk
