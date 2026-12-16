@@ -1798,6 +1798,10 @@
  */
 &watchdog {
 	/delete-property/ interrupts;
+
+	/* The reboot modes U-Boot follows */
+	mode-recovery = <2>;
+	mode-bootloader = <3>;
 };
 
 /* Wi-Fi: the WMAC of CONNSYS, with its power amplifier on VCN33 */
