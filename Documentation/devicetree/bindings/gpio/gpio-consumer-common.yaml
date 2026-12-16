@@ -50,6 +50,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - ess,es9018k2m
               - mmc-pwrseq-simple
     then:
       properties:
