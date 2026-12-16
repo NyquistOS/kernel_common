@@ -19,6 +19,8 @@
 #include <dt-bindings/reset/mt8188-resets.h>
 #include <dt-bindings/reset/mt8192-resets.h>
 #include <dt-bindings/reset/mt8195-resets.h>
+#include <linux/bitfield.h>
+#include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/init.h>
@@ -28,6 +30,7 @@
 #include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/reboot-mode.h>
 #include <linux/reset-controller.h>
 #include <linux/types.h>
 #include <linux/watchdog.h>
@@ -60,6 +63,9 @@
 #define WDT_SWSYSRST		0x18U
 #define WDT_SWSYS_RST_KEY	0x88000000
 
+#define WDT_NONRST2		0x24
+#define WDT_NONRST2_BOOT_MODE	GENMASK(3, 0)
+
 #define WDT_SWSYSRST_EN		0xfc
 
 #define DRV_NAME		"mtk-wdt"
@@ -78,6 +84,7 @@ struct mtk_wdt_dev {
 	bool disable_wdt_extrst;
 	bool reset_by_toprgu;
 	bool has_swsysrst_en;
+	struct reboot_mode_driver reboot_mode;
 };
 
 struct mtk_wdt_data {
@@ -404,6 +411,38 @@ static const struct watchdog_ops mtk_wdt_ops = {
 	.restart	= mtk_wdt_restart,
 };
 
+/*
+ * The bootloader reads the reboot mode from the low bits of NONRST2, which
+ * a watchdog reset leaves alone, and clears them.
+ */
+static int mtk_wdt_reboot_mode_write(struct reboot_mode_driver *reboot,
+				     unsigned int magic)
+{
+	struct mtk_wdt_dev *mtk_wdt =
+		container_of(reboot, struct mtk_wdt_dev, reboot_mode);
+	void __iomem *reg = mtk_wdt->wdt_base + WDT_NONRST2;
+	u32 val;
+
+	if (magic > FIELD_MAX(WDT_NONRST2_BOOT_MODE))
+		return -EINVAL;
+
+	val = readl(reg) & ~WDT_NONRST2_BOOT_MODE;
+	writel(val | FIELD_PREP(WDT_NONRST2_BOOT_MODE, magic), reg);
+
+	return 0;
+}
+
+static bool mtk_wdt_has_reboot_modes(struct device_node *np)
+{
+	struct property *prop;
+
+	for_each_property_of_node(np, prop)
+		if (strstarts(prop->name, "mode-"))
+			return true;
+
+	return false;
+}
+
 static int mtk_wdt_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -473,6 +512,15 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 			return err;
 
 		mtk_wdt->has_swsysrst_en = wdt_data->has_swsysrst_en;
+	}
+
+	if (mtk_wdt_has_reboot_modes(dev->of_node)) {
+		mtk_wdt->reboot_mode.dev = dev;
+		mtk_wdt->reboot_mode.write = mtk_wdt_reboot_mode_write;
+		err = devm_reboot_mode_register(dev, &mtk_wdt->reboot_mode);
+		if (err)
+			return dev_err_probe(dev, err,
+					     "failed to register reboot modes\n");
 	}
 
 	return 0;

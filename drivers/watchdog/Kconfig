@@ -920,6 +920,7 @@ config MEDIATEK_WATCHDOG
 	default ARCH_MEDIATEK
 	select WATCHDOG_CORE
 	select RESET_CONTROLLER
+	select REBOOT_MODE
 	help
 	  Say Y here to include support for the watchdog timer
 	  in Mediatek SoCs.
