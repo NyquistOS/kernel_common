@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/mediatek,mt6765-afe-pcm.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6765 audio front end
+
+maintainers:
+  - Iscle <albertiscle9@gmail.com>
+
+description: |
+  The audio front end (AFE) of the MT6765: memory interfaces (DL1, DL2,
+  VUL, AWB), I2S output engines (I2S1, I2S3) and the ADDA uplink from the
+  PMIC's ADCs. Its registers are part of the audsys block, so it is a child
+  of the mediatek,mt6765-audsys node and uses its regmap.
+
+properties:
+  compatible:
+    const: mediatek,mt6765-afe-pcm
+
+  interrupts:
+    maxItems: 1
+
+  resets:
+    maxItems: 1
+
+  reset-names:
+    const: audiosys
+
+  memory-region:
+    maxItems: 1
+
+  pinctrl-names:
+    const: default
+
+  pinctrl-0:
+    description: The pins of the I2S engines the board uses.
+
+  clocks:
+    items:
+      - description: AFE clock
+      - description: HD engen (low-jitter) clock of the I2S engines
+      - description: APLL tuner clock
+      - description: ADDA ADC clock
+      - description: I2S1 bit clock gate
+      - description: I2S2 bit clock gate
+      - description: I2S3 bit clock gate
+      - description: I2S4 bit clock gate
+      - description: Infra audio bus clock
+      - description: Infra audio 26 MHz clock of the MTKAIF interface
+      - description: Mux of the audio clock
+      - description: Mux of the audio internal bus clock
+      - description: Main PLL divided by 4, for the audio internal bus
+      - description: Mux of the audio PLL clock
+      - description: Audio PLL (APLL1)
+      - description: Mux of the HD engen clock
+      - description: Audio PLL divided by 8, for the HD engen
+      - description: 26 MHz oscillator
+
+  clock-names:
+    items:
+      - const: aud_afe_clk
+      - const: aud_22m_clk
+      - const: aud_apll_tuner_clk
+      - const: aud_adc_clk
+      - const: aud_i2s1_bclk_clk
+      - const: aud_i2s2_bclk_clk
+      - const: aud_i2s3_bclk_clk
+      - const: aud_i2s4_bclk_clk
+      - const: aud_infra_clk
+      - const: mtkaif_26m_clk
+      - const: top_mux_audio
+      - const: top_mux_aud_intbus
+      - const: top_syspll1_d4
+      - const: top_mux_aud_1
+      - const: top_apll1_ck
+      - const: top_mux_aud_engen1
+      - const: top_apll1_d8
+      - const: top_clk26m_clk
+
+required:
+  - compatible
+  - interrupts
+  - resets
+  - reset-names
+  - clocks
+  - clock-names
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mt6765-clk.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/reset/mediatek,mt6765-resets.h>
+
+    audio-controller {
+        compatible = "mediatek,mt6765-afe-pcm";
+        interrupts = <GIC_SPI 153 IRQ_TYPE_LEVEL_LOW>;
+        resets = <&watchdog MT6765_TOPRGU_AUDIO_RST>;
+        reset-names = "audiosys";
+        clocks = <&audsys CLK_AUDIO_AFE>,
+                 <&audsys CLK_AUDIO_22M>,
+                 <&audsys CLK_AUDIO_APLL_TUNER>,
+                 <&audsys CLK_AUDIO_ADC>,
+                 <&audsys CLK_AUDIO_I2S1_BCLK>,
+                 <&audsys CLK_AUDIO_I2S2_BCLK>,
+                 <&audsys CLK_AUDIO_I2S3_BCLK>,
+                 <&audsys CLK_AUDIO_I2S4_BCLK>,
+                 <&infracfg CLK_IFR_AUDIO>,
+                 <&infracfg CLK_IFR_AUDIO_26M_BCLK>,
+                 <&topckgen CLK_TOP_AUDIO_SEL>,
+                 <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+                 <&topckgen CLK_TOP_SYSPLL1_D4>,
+                 <&topckgen CLK_TOP_AUD_1_SEL>,
+                 <&topckgen CLK_TOP_APLL1>,
+                 <&topckgen CLK_TOP_AUD_ENGEN1_SEL>,
+                 <&topckgen CLK_TOP_APLL1_D8>,
+                 <&clk26m>;
+        clock-names = "aud_afe_clk",
+                      "aud_22m_clk",
+                      "aud_apll_tuner_clk",
+                      "aud_adc_clk",
+                      "aud_i2s1_bclk_clk",
+                      "aud_i2s2_bclk_clk",
+                      "aud_i2s3_bclk_clk",
+                      "aud_i2s4_bclk_clk",
+                      "aud_infra_clk",
+                      "mtkaif_26m_clk",
+                      "top_mux_audio",
+                      "top_mux_aud_intbus",
+                      "top_syspll1_d4",
+                      "top_mux_aud_1",
+                      "top_apll1_ck",
+                      "top_mux_aud_engen1",
+                      "top_apll1_d8",
+                      "top_clk26m_clk";
+    };
