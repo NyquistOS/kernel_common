@@ -1050,6 +1050,37 @@
 			power-domains = <&spm MT6765_POWER_DOMAIN_VCODEC>;
 		};
 
+		vcodec_dec: video-codec@17045000 {
+			compatible = "mediatek,mt6765-vcodec-dec";
+			reg = <0 0x17045000 0 0x1000>,
+			      <0 0x17040000 0 0x800>,
+			      <0 0x17040800 0 0x800>,
+			      <0 0x17041000 0 0x1000>,
+			      <0 0x17042000 0 0x1000>,
+			      <0 0x17043000 0 0x1000>,
+			      <0 0x17044000 0 0x1000>,
+			      <0 0x17048000 0 0x1000>;
+			reg-names = "misc", "ld", "top", "cm", "ad", "av", "pp",
+				    "hevc";
+			interrupts = <GIC_SPI 233 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&vcodecsys CLK_VENC_SET3_VDEC>;
+			clock-names = "vdec";
+			power-domains = <&spm MT6765_POWER_DOMAIN_VCODEC>;
+			/* larb1 serves the decoder and the encoder alike */
+			iommus = <&iommu M4U_PORT_VENC_RCPU>,
+				 <&iommu M4U_PORT_VENC_REC>,
+				 <&iommu M4U_PORT_VENC_BSDMA>,
+				 <&iommu M4U_PORT_VENC_SV_COMV>,
+				 <&iommu M4U_PORT_VENC_RD_COMV>,
+				 <&iommu M4U_PORT_JPGENC_RDMA>,
+				 <&iommu M4U_PORT_JPGENC_BSDMA>,
+				 <&iommu M4U_PORT_VENC_CUR_LUMA>,
+				 <&iommu M4U_PORT_VENC_CUR_CHROMA>,
+				 <&iommu M4U_PORT_VENC_REF_LUMA>,
+				 <&iommu M4U_PORT_VENC_REF_CHROMA>;
+			mediatek,vdecsys = <&vcodecsys>;
+		};
+
 		/* the WMAC's window covers the CONNSYS registers too */
 		wifi: wifi@18000000 {
 			compatible = "mediatek,mt6765-wmac";
