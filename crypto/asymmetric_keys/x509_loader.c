@@ -15,6 +15,14 @@ int x509_load_certificate_list(const u8 cert_list[],
 	p = cert_list;
 	end = p + list_size;
 	while (p < end) {
+		/* Skip zero padding, which certs/system_certificates.S puts
+		 * after the module signing certificate. No cert begins with 0.
+		 */
+		if (!*p) {
+			p++;
+			continue;
+		}
+
 		/* Each cert begins with an ASN.1 SEQUENCE tag and must be more
 		 * than 256 bytes in size.
 		 */
