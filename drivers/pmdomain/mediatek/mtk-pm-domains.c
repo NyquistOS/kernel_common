@@ -10,6 +10,7 @@
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
 #include <linux/of_clk.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/regmap.h>
@@ -1029,3 +1030,32 @@ static struct platform_driver scpsys_pm_domain_driver = {
 	},
 };
 builtin_platform_driver(scpsys_pm_domain_driver);
+
+/*
+ * The SCPSYS block itself: a syscon that holds the power controller. Its
+ * power domains are subnodes of the power controller, not devices, so
+ * fw_devlink makes the SCPSYS device a proxy consumer of their clocks when
+ * it adds it, before the power controller exists. Bind the block, which
+ * only has to populate its children, so that those proxy links are dropped
+ * once it probes instead of holding back the sync_state() of the clock
+ * providers for good.
+ */
+static int scpsys_block_probe(struct platform_device *pdev)
+{
+	return devm_of_platform_populate(&pdev->dev);
+}
+
+static const struct of_device_id scpsys_block_of_match[] = {
+	{ .compatible = "mediatek,mt6765-scpsys" },
+	{ /* sentinel */ }
+};
+
+static struct platform_driver scpsys_block_driver = {
+	.probe = scpsys_block_probe,
+	.driver = {
+		.name = "mtk-scpsys-block",
+		.suppress_bind_attrs = true,
+		.of_match_table = scpsys_block_of_match,
+	},
+};
+builtin_platform_driver(scpsys_block_driver);
