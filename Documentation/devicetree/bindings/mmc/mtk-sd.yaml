@@ -75,10 +75,7 @@ properties:
       will be switched between GPIO mode and SDIO DAT1 mode, state_eint is mandatory in this
       scenario.
     minItems: 2
-    items:
-      - const: default
-      - const: state_uhs
-      - const: state_eint
+    maxItems: 6
 
   pinctrl-0:
     description:
@@ -93,6 +90,15 @@ properties:
   pinctrl-2:
     description:
       should switch dat1 pin to GPIO mode.
+    maxItems: 1
+
+  pinctrl-3:
+    maxItems: 1
+
+  pinctrl-4:
+    maxItems: 1
+
+  pinctrl-5:
     maxItems: 1
 
   hs400-ds-delay:
@@ -178,6 +184,44 @@ required:
 
 allOf:
   - $ref: mmc-controller.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6765-mmc
+    then:
+      properties:
+        pinctrl-names:
+          oneOf:
+            - minItems: 2
+              items:
+                - const: default
+                - const: state_uhs
+                - const: state_eint
+            - description:
+                MediaTek's LK, when the MSDC0 pin trap selects the alternate
+                eMMC pinout, swaps the first three names of the first MMC
+                node with the last three, in place in an array of exactly
+                six. Such a node has the states of the default pinout first
+                and those of the alternate one after them, as LK expects.
+              items:
+                - const: default
+                - const: state_uhs
+                - const: pull_down
+                - const: default_3g
+                - const: state_uhs_3g
+                - const: pull_down_3g
+    else:
+      properties:
+        pinctrl-names:
+          minItems: 2
+          items:
+            - const: default
+            - const: state_uhs
+            - const: state_eint
+        pinctrl-3: false
+        pinctrl-4: false
+        pinctrl-5: false
   - if:
       properties:
         compatible:
