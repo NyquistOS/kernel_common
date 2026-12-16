@@ -60,6 +60,20 @@ static irqreturn_t mtk_vcodec_dec_irq_handler(int irq, void *priv)
 					VDEC_IRQ_CFG_REG;
 
 	ctx = mtk_vcodec_get_curr_ctx(dev, MTK_VDEC_CORE);
+	if (!ctx) {
+		/*
+		 * The interrupt is enabled while the hardware is, also when no
+		 * decode runs, as while an instance is set up. Clear one raised
+		 * then, as it cannot be for any instance.
+		 */
+		dec_done_status = readl(vdec_misc_addr);
+		dev_warn_ratelimited(&dev->plat_dev->dev,
+				     "interrupt with no decode running, status %#x\n",
+				     dec_done_status);
+		writel(dec_done_status | VDEC_IRQ_CFG, vdec_misc_addr);
+		writel(readl(vdec_misc_addr) & ~VDEC_IRQ_CLR, vdec_misc_addr);
+		return IRQ_HANDLED;
+	}
 
 	if (!mtk_vcodec_is_hw_active(dev)) {
 		mtk_v4l2_vdec_err(ctx, "DEC ISR, VDEC active is not 0x0");
