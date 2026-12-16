@@ -9,12 +9,17 @@ title: MediaTek SoCs Watchdog timer
 maintainers:
   - Matthias Brugger <matthias.bgg@gmail.com>
 
-description:
+description: |
   The watchdog supports a pre-timeout interrupt that fires
   timeout-sec/2 before the expiry.
 
+  The mode-* properties name the reboot modes the bootloader understands,
+  with the values it reads from the low four bits of the non-resettable
+  NONRST2 register.
+
 allOf:
   - $ref: watchdog.yaml#
+  - $ref: /schemas/power/reset/reboot-mode.yaml#
 
 properties:
   compatible:
