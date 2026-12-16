@@ -82,6 +82,25 @@ allOf:
             - const: iocfg6
             - const: iocfg7
             - const: eint
+
+      patternProperties:
+        '-[0-9]*$':
+          patternProperties:
+            '-pins*$':
+              properties:
+                drive-strength:
+                  description:
+                    The raw driving setting of the pins, 2 mA a step from
+                    2 mA (0) to 16 mA (7).
+                  enum: [0, 1, 2, 3, 4, 5, 6, 7]
+    else:
+      patternProperties:
+        '-[0-9]*$':
+          patternProperties:
+            '-pins*$':
+              properties:
+                drive-strength:
+                  enum: [2, 4, 8, 12, 16]
   - if:
       properties:
         compatible:
@@ -174,8 +193,7 @@ patternProperties:
 
           input-schmitt-disable: true
 
-          drive-strength:
-            enum: [2, 4, 8, 12, 16]
+          drive-strength: true
 
           slew-rate:
             enum: [0, 1]
