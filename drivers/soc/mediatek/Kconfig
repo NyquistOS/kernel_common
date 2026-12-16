@@ -89,6 +89,17 @@ config MTK_SOCINFO
 	  information about the SoC to the userspace including the
 	  manufacturer name, marketing name and soc name.
 
+config MTK_ATF_LOG
+	tristate "MediaTek BL31 log reader"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF_RESERVED_MEM && DEBUG_FS
+	help
+	  Say yes here to read the log of the TF-A BL31 firmware on MediaTek
+	  SoCs, which it writes to a ring buffer in a reserved memory region:
+	  its boot messages, warnings, the system power manager's wake-up
+	  reasons and crash dumps. The log is exposed as debugfs file
+	  mtk_atf_log.
+
 config MTK_CONNSYS
 	tristate "MediaTek CONNSYS connectivity subsystem"
 	depends on ARCH_MEDIATEK || COMPILE_TEST

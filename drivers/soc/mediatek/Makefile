@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
+obj-$(CONFIG_MTK_ATF_LOG) += mtk-atf-log.o
 obj-$(CONFIG_MTK_CMDQ) += mtk-cmdq-helper.o
 obj-$(CONFIG_MTK_CONNSYS) += connsys/
 obj-$(CONFIG_MTK_DEVAPC) += mtk-devapc.o
