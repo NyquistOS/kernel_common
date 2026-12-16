@@ -1079,6 +1079,93 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&wheel_pins>;
 	};
+
+	/*
+	 * The headphone power tree: a DC-DC converter feeds the DAC analog and
+	 * headphone amplifier rails, switched on parent first.
+	 */
+	dac_dcdc: regulator-dac-dcdc {
+		compatible = "regulator-fixed";
+		regulator-name = "dac_dcdc";
+		gpio = <&pio 165 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	dac_lpr: regulator-dac-lpr {
+		compatible = "regulator-fixed";
+		regulator-name = "dac_lpr";
+		gpio = <&pio 164 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&dac_dcdc>;
+	};
+
+	dac_pwr: regulator-dac-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "dac_pwr";
+		gpio = <&pio 7 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&dac_lpr>;
+	};
+
+	/*
+	 * The WSP6580Q between the DAC outputs and the headphone jack.
+	 * GPIO167 and GPIO168, driven together, connect the DAC when high: the
+	 * DAC is on port 2 (L2/R2).
+	 */
+	anti_pop: audio-switch {
+		compatible = "willsemi,wsp6580q";
+		sel-gpios = <&pio 167 GPIO_ACTIVE_HIGH>,
+			    <&pio 168 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "Anti-Pop";
+	};
+
+	/*
+	 * Headphone path: the AFE I2S engine on the I2S1 pins, the DAC, the
+	 * WSP6580Q, the jack. DAPM powers the DAC, then closes the switch, and
+	 * opens it again before the DAC powers down.
+	 *
+	 * Uplink: the MT6357's ADCs through the ADDA uplink, from the built-in
+	 * microphone on AIN0 (MICBIAS0) or the headset's on AIN1 (MICBIAS1
+	 * from the jack), both AC coupled.
+	 */
+	sound {
+		compatible = "mediatek,mt6765-mt6357-sound";
+		model = "ZAQE P30";
+		mediatek,platform = <&afe>;
+		mediatek,aux-devs = <&anti_pop>;
+		mediatek,accdet = <&mt6357_accdet>;
+		audio-routing =
+			"Anti-Pop IN", "DAC OUT",
+			"Headphone", "Anti-Pop OUT",
+			"AIN0", "Internal Mic",
+			"AIN1", "Headset Mic";
+		pinctrl-names = "default", "mtkaif_on";
+		pinctrl-0 = <&mtkaif_off_pins>;
+		pinctrl-1 = <&mtkaif_on_pins>;
+
+		dai-link-0 {
+			link-name = "I2S1_BE";
+
+			codec {
+				sound-dai = <&dac>;
+			};
+		};
+
+		dai-link-1 {
+			link-name = "ADDA_BE";
+
+			codec {
+				sound-dai = <&mt6357_codec>;
+			};
+		};
+	};
+};
+
+/* The pins of the I2S1 engine, which feeds the DACs */
+&afe {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2s1_pins>;
+	status = "okay";
 };
 
 &auxadc {
@@ -1262,6 +1349,25 @@
 	};
 
 	/*
+	 * Two ES9018K2M in dual mono: the one at 0x48 plays the left channel,
+	 * the one at 0x49 the right one, each with its own RESETB. Which of the
+	 * switched rails feeds AVCC, VCCA and DVCC is not known; they come up
+	 * together through dac_pwr.
+	 */
+	dac: audio-codec@48 {
+		compatible = "ess,es9018k2m";
+		reg = <0x48>, <0x49>;
+		#sound-dai-cells = <0>;
+		reset-gpios = <&pio 154 GPIO_ACTIVE_LOW>,
+			      <&pio 159 GPIO_ACTIVE_LOW>;
+		avcc-supply = <&dac_pwr>;
+		vcca-supply = <&dac_pwr>;
+		dvcc-supply = <&dac_pwr>;
+		ess,mono-channel = "left", "right";
+		sound-name-prefix = "DAC";
+	};
+
+	/*
 	 * MEMSensing MSA311 accelerometer, polled (no interrupt line) and
 	 * powered from an always-on rail. It is turned 180 degrees about the
 	 * device's X axis, facing the back: its X axis is the device's X
@@ -1373,6 +1479,36 @@
 	interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
 	interrupt-controller;
 	#interrupt-cells = <2>;
+
+	/* the built-in microphone's bias */
+	mediatek,micbias0-microvolt = <1900000>;
+	/*
+	 * The headset microphone's, which the jack detector also drives:
+	 * above its plug comparator's 2.4 V, so that a removal shows.
+	 */
+	mediatek,micbias1-microvolt = <2600000>;
+
+	mt6357_codec: audio-codec {
+		compatible = "mediatek,mt6357-sound";
+		#sound-dai-cells = <0>;
+		vaud28-supply = <&mt6357_vaud28_reg>;
+	};
+
+	/*
+	 * The jack: DCC microphone mode, the four buttons of Android
+	 * headsets, and the switch on GPIO153 that swaps the microphone and
+	 * ground contacts for headsets of the other pinout.
+	 */
+	mt6357_accdet: accdet {
+		compatible = "mediatek,mt6357-accdet";
+		vaud28-supply = <&mt6357_vaud28_reg>;
+		io-channels = <&pmic_adc MT6357_AUXADC_ACCDET>;
+		mediatek,mic-mode = <2>;
+		mediatek,button-thresholds-microvolt = <58000 121000 192000 400000>;
+		mic-gnd-swap-gpios = <&pio 153 GPIO_ACTIVE_HIGH>;
+		mediatek,mic-gnd-swap-threshold-microvolt = <601000>;
+		mediatek,mic-gnd-swap-settle-us = <2000>;
+	};
 };
 
 /*
@@ -1480,6 +1616,14 @@
 				 <PINMUX_GPIO84__FUNC_SCL1>;
 			bias-pull-up;
 			input-schmitt-enable;
+		};
+	};
+
+	i2s1_pins: i2s1-0 {
+		i2s-pins {
+			pinmux = <PINMUX_GPIO26__FUNC_I2S1_BCK>,
+				 <PINMUX_GPIO27__FUNC_I2S1_LRCK>,
+				 <PINMUX_GPIO28__FUNC_I2S1_DO>;
 		};
 	};
 
@@ -1708,6 +1852,47 @@
 			input-enable;
 			input-schmitt-enable;
 			mediatek,pull-down-adv = <2>;
+		};
+	};
+
+	/*
+	 * The MT6357's audio interface, as the uplink uses it: the clock to
+	 * the PMIC, and the clock, frame sync and two data lines it sends
+	 * back. Without its clock and sync the AFE receives no samples. While
+	 * the uplink is off the pins are inputs as the stock firmware leaves
+	 * them: the returned clock and sync pulled down, the data lines without
+	 * bias, as they are also bootstrap pins of the PMIC.
+	 */
+	mtkaif_off_pins: mtkaif-0 {
+		clk-pins {
+			pinmux = <PINMUX_GPIO136__FUNC_GPIO136>;
+		};
+
+		miso-clk-pins {
+			pinmux = <PINMUX_GPIO140__FUNC_GPIO140>,
+				 <PINMUX_GPIO141__FUNC_GPIO141>;
+			input-enable;
+			bias-pull-down;
+		};
+
+		miso-pins {
+			pinmux = <PINMUX_GPIO142__FUNC_GPIO142>,
+				 <PINMUX_GPIO143__FUNC_GPIO143>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	mtkaif_on_pins: mtkaif-1 {
+		clk-pins {
+			pinmux = <PINMUX_GPIO136__FUNC_AUD_CLK_MOSI>;
+		};
+
+		miso-pins {
+			pinmux = <PINMUX_GPIO140__FUNC_AUD_CLK_MISO>,
+				 <PINMUX_GPIO141__FUNC_AUD_SYNC_MISO>,
+				 <PINMUX_GPIO142__FUNC_AUD_DAT_MISO0>,
+				 <PINMUX_GPIO143__FUNC_AUD_DAT_MISO1>;
 		};
 	};
 
