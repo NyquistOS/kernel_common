@@ -62,6 +62,36 @@ properties:
     description:
       List of MT6357 BUCKs and LDOs regulators.
 
+  adc:
+    type: object
+    $ref: /schemas/iio/adc/mediatek,mt6359-auxadc.yaml#
+    unevaluatedProperties: false
+
+  audio-codec:
+    type: object
+    additionalProperties: false
+    description:
+      MT6357 audio codec. Its settings are the PMIC's mediatek,* properties
+      above.
+    properties:
+      compatible:
+        const: mediatek,mt6357-sound
+      "#sound-dai-cells":
+        const: 0
+      vaud28-supply:
+        description: Supply of the codec, the PMIC's VAUD28 LDO.
+    required:
+      - compatible
+      - "#sound-dai-cells"
+      - vaud28-supply
+
+  accdet:
+    type: object
+    $ref: /schemas/sound/mediatek,mt6357-accdet.yaml
+    unevaluatedProperties: false
+    description:
+      MT6357 accessory detection, of the headset jack and its buttons.
+
   rtc:
     type: object
     $ref: /schemas/rtc/rtc.yaml#
