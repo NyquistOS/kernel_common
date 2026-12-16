@@ -1906,7 +1906,13 @@ static int musb_gadget_stop(struct usb_gadget *g)
 	musb->is_active = 0;
 	musb->gadget_driver = NULL;
 	musb_platform_try_idle(musb, 0);
-	pm_relax(musb->controller);
+	/*
+	 * The host stays connected while the gadget driver changes, as when
+	 * Android changes the gadget's functions: keep the system awake for it
+	 * until it suspends the bus or the port leaves the device role, so
+	 * that the system does not sleep before the host enumerates the gadget
+	 * again.
+	 */
 	spin_unlock_irqrestore(&musb->lock, flags);
 
 	/*
