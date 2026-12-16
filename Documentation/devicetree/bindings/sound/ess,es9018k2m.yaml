@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/ess,es9018k2m.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: ESS ES9018K2M SABRE32 Reference DAC
+
+maintainers:
+  - Iscle <albertiscle9@gmail.com>
+
+description: |
+  The ES9018K2M is a stereo 32-bit audio DAC with an I2C control port. It
+  receives PCM over I2S as a clock consumer and runs from its own clock on
+  XI; a DPLL and asynchronous sample rate converter lock it to the incoming
+  frame clock.
+
+  The ADDR pin selects one of two I2C addresses, 0x48 or 0x49. A pair of
+  chips used in dual mono, each one playing a single channel on both of its
+  differential outputs, is described by one node listing both addresses.
+
+  The highest frame rate the chips take depends on the board: XI must run
+  above 192 times the frame rate, and the core supply bounds both. On the
+  internal DVDD regulator, XI may run up to 50 MHz and the frame rate up to
+  192 kHz; with an external DVDD (dvdd-supply), up to 100 MHz and 384 kHz,
+  so 384 kHz needs XI above 73.728 MHz. Without a known XI frequency,
+  192 kHz is the highest rate offered.
+
+allOf:
+  - $ref: dai-common.yaml#
+
+properties:
+  compatible:
+    const: ess,es9018k2m
+
+  reg:
+    description:
+      I2C address of each chip. One address for a stereo chip, two for a
+      dual mono pair.
+    minItems: 1
+    maxItems: 2
+    items:
+      enum: [0x48, 0x49]
+
+  "#sound-dai-cells":
+    const: 0
+
+  reset-gpios:
+    description:
+      RESETB of the chips, one line shared by all of them or one line per
+      entry of reg, in the same order. The chips are held in reset while
+      powered down.
+    minItems: 1
+    maxItems: 2
+
+  avcc-supply:
+    description: AVCC_L and AVCC_R, the 3.3 V analog supplies of the outputs.
+
+  vcca-supply:
+    description: VCCA, the 3.3 V oscillator supply.
+
+  dvcc-supply:
+    description: DVCC, the 1.8 V to 3.3 V digital I/O supply.
+
+  dvdd-supply:
+    description:
+      External 1.2 V to 1.3 V DVDD core supply. Without it the chips use
+      their internal regulator, which limits XI to 50 MHz and the frame
+      rate to 192 kHz. Frame rates above 192 kHz need it.
+
+  clocks:
+    maxItems: 1
+    description:
+      Clock on XI, which gives its frequency; for a crystal or oscillator
+      with no controller, a fixed-clock. Without it the XI frequency is
+      unknown, and so the frame rate is kept at 192 kHz at most, until it
+      has been measured from the DPLL once a stream has locked.
+
+  ess,mono-channel:
+    $ref: /schemas/types.yaml#/definitions/non-unique-string-array
+    description:
+      Channel each chip of reg plays in dual mono mode, in the same order as
+      reg. Absent for a stereo chip.
+    minItems: 1
+    maxItems: 2
+    items:
+      enum: [left, right]
+
+  sound-name-prefix: true
+
+required:
+  - compatible
+  - reg
+  - "#sound-dai-cells"
+  - avcc-supply
+  - vcca-supply
+  - dvcc-supply
+
+if:
+  properties:
+    reg:
+      minItems: 2
+then:
+  required:
+    - ess,mono-channel
+  properties:
+    ess,mono-channel:
+      minItems: 2
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        audio-codec@48 {
+            compatible = "ess,es9018k2m";
+            reg = <0x48>, <0x49>;
+            #sound-dai-cells = <0>;
+            reset-gpios = <&pio 154 GPIO_ACTIVE_LOW>,
+                          <&pio 159 GPIO_ACTIVE_LOW>;
+            avcc-supply = <&dac_analog>;
+            vcca-supply = <&dac_analog>;
+            dvcc-supply = <&dac_digital>;
+            ess,mono-channel = "left", "right";
+            sound-name-prefix = "DAC";
+        };
+    };
