@@ -363,6 +363,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_WSA881X
 	imply SND_SOC_WSA883X
 	imply SND_SOC_WSA884X
+	imply SND_SOC_WSP6580Q
 	imply SND_SOC_ZL38060
 	help
 	  Normally ASoC codec drivers are only built if a machine driver which
@@ -2685,6 +2686,17 @@ config SND_SOC_WSA884X
 	  This enables support for Qualcomm WSA8840/WSA8845/WSA8845H Class-D
 	  Smart Speaker Amplifier.
 
+config SND_SOC_WSP6580Q
+	tristate "Will Semiconductor WSP6580Q audio switch"
+	depends on GPIOLIB
+	help
+	  Enable support for the Will Semiconductor WSP6580Q dual SPDT
+	  audio switch with click and pop suppression, controlled through
+	  its SEL (and optionally MUTE) lines. Between a DAC and a
+	  headphone jack it closes after the DAC powers up, opens before
+	  the DAC powers down, and opens as soon as the jack is unplugged.
+	  Select N if you don't have a WSP6580Q on board.
+	  Select M to build this as module.
 
 config SND_SOC_ZL38060
 	tristate "Microsemi ZL38060 Connected Home Audio Processor"
