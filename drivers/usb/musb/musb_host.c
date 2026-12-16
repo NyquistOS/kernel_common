@@ -2501,6 +2501,23 @@ static int musb_bus_suspend(struct usb_hcd *hcd)
 	u8		devctl;
 	int		ret;
 
+	/*
+	 * A host waiting for a device to connect, with VBUS on and the session
+	 * held (on a Type-C port, for as long as a sink is attached): nothing
+	 * on the bus needs it, so it can suspend as it is. The connection is
+	 * seen once the system runs again.
+	 */
+	if (is_host_active(musb) &&
+	    !(musb->port1_status & USB_PORT_STAT_CONNECTION)) {
+		switch (musb_get_state(musb)) {
+		case OTG_STATE_A_WAIT_VRISE:
+		case OTG_STATE_A_WAIT_BCON:
+			return 0;
+		default:
+			break;
+		}
+	}
+
 	ret = musb_port_suspend(musb, true);
 	if (ret)
 		return ret;
