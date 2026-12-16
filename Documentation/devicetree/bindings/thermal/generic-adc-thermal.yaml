@@ -24,6 +24,12 @@ properties:
   '#thermal-sensor-cells':
     const: 0
 
+  '#io-channel-cells':
+    const: 0
+    description:
+      The sensor's temperature, in milliCelsius, as an IIO channel for other
+      devices, such as a fuel gauge.
+
   io-channels:
     maxItems: 1
 
