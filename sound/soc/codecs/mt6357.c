@@ -190,6 +190,14 @@ static void hs_volume_ramp(struct mt6357_priv *priv, int from, int to)
 	volume_ramp(priv, from, to, 0, 0, MT6357_ZCD_CON3);
 }
 
+/* Mic bias voltages, as their VREF fields take them */
+static const char * const micbias_vref_texts[] = {
+	"1.7V", "1.8V", "1.9V", "2.0V", "2.1V", "2.5V", "2.6V", "2.7V"
+};
+
+static SOC_ENUM_SINGLE_DECL(micbias0_vref_enum, MT6357_AUDENC_ANA_CON8,
+			    MT6357_AUD_MICBIAS0_VREF_SFT, micbias_vref_texts);
+
 /* Volume and channel swap controls */
 static const DECLARE_TLV_DB_SCALE(playback_tlv, -1000, 100, 0);
 static const DECLARE_TLV_DB_SCALE(capture_tlv, 0, 600, 0);
@@ -216,6 +224,12 @@ static const struct snd_kcontrol_new mt6357_controls[] = {
 			 MT6357_AUDENC_ANA_CON0, MT6357_AUDENC_ANA_CON1,
 			 MT6357_AUDPREAMPLGAIN_SFT, MT6357_AUDPREAMPLGAIN_MAX,
 			 0, capture_tlv),
+	/*
+	 * MICBIAS0's voltage, which applies at once to a powered bias.
+	 * MICBIAS1's stays as the device tree sets it: the jack detector
+	 * relies on it to see a plug go.
+	 */
+	SOC_ENUM("Mic Bias 0 Voltage", micbias0_vref_enum),
 };
 
 /* Uplink controls */
