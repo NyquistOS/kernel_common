@@ -351,8 +351,9 @@ static int mtk_musb_exit(struct musb *musb)
 	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
 	regulator_disable(glue->vusb33);
 
-	pm_runtime_put_sync(dev);
-	pm_runtime_disable(dev);
+	/* Taken on the glue's device by mtk_musb_probe() */
+	pm_runtime_put_sync(glue->dev);
+	pm_runtime_disable(glue->dev);
 	return 0;
 }
 
