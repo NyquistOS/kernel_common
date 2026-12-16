@@ -121,6 +121,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_ES8328_SPI
 	imply SND_SOC_ES8328_I2C
 	imply SND_SOC_ES8375
+	imply SND_SOC_ES9018K2M
 	imply SND_SOC_ES8389
 	imply SND_SOC_ES7134
 	imply SND_SOC_ES7241
@@ -1255,6 +1256,19 @@ config SND_SOC_ES8375
 config SND_SOC_ES8389
 	tristate "Everest Semi ES8389 CODEC"
 	depends on I2C
+
+config SND_SOC_ES9018K2M
+	tristate "ESS ES9018K2M SABRE32 Reference DAC"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Enable support for the ESS ES9018K2M stereo 32-bit hi-fi DAC
+	  connected over I2C, running as an I2S clock consumer with a
+	  local oscillator. Supports a single stereo chip and dual-mono
+	  pairs where two chips reproduce one channel each, and exposes
+	  every setting of the chip as a mixer control.
+	  Select N if you don't have an ES9018K2M on board.
+	  Select M to build this as module.
 
 config SND_SOC_FRAMER
 	tristate "Framer codec"
@@ -2670,6 +2684,7 @@ config SND_SOC_WSA884X
 	help
 	  This enables support for Qualcomm WSA8840/WSA8845/WSA8845H Class-D
 	  Smart Speaker Amplifier.
+
 
 config SND_SOC_ZL38060
 	tristate "Microsemi ZL38060 Connected Home Audio Processor"
