@@ -168,3 +168,6 @@ CONFIG_WLAN_VENDOR_MEDIATEK=y
 CONFIG_MT7615E=m
 # CONFIG_MT7622_WMAC is not set
 CONFIG_MT6765_WMAC=y
+
+# The BL31 log, with the SPM's wake-up reasons, in debugfs
+CONFIG_MTK_ATF_LOG=m
