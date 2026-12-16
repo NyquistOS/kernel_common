@@ -1682,6 +1682,12 @@ static const char * const es9018k2m_channel_names[] = {
 	[ES9018K2M_RIGHT] = "Right",
 };
 
+/* The values of ess,mono-channel */
+static const char * const es9018k2m_channel_dt_names[] = {
+	[ES9018K2M_LEFT] = "left",
+	[ES9018K2M_RIGHT] = "right",
+};
+
 /*
  * Per-channel controls: one per channel in dual mono, named after the
  * channel; stereo controls on a stereo chip.
@@ -1975,8 +1981,8 @@ static int es9018k2m_parse_chips(struct i2c_client *i2c,
 				     "need one ess,mono-channel per address\n");
 	} else {
 		for (i = 0; i < n; i++) {
-			ret = match_string(es9018k2m_channel_names,
-					   ARRAY_SIZE(es9018k2m_channel_names),
+			ret = match_string(es9018k2m_channel_dt_names,
+					   ARRAY_SIZE(es9018k2m_channel_dt_names),
 					   channels[i]);
 			if (ret < 0)
 				return dev_err_probe(dev, ret,
