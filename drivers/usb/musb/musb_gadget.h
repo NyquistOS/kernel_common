@@ -12,6 +12,8 @@
 
 #include <linux/list.h>
 
+#include "musb_mtk_qmu.h"
+
 #if IS_ENABLED(CONFIG_USB_MUSB_GADGET) || IS_ENABLED(CONFIG_USB_MUSB_DUAL_ROLE)
 extern irqreturn_t musb_g_ep0_irq(struct musb *);
 extern void musb_g_tx(struct musb *, u8);
@@ -58,6 +60,14 @@ struct musb_request {
 	u8 tx;			/* endpoint direction */
 	u8 epnum;
 	enum buffer_map_state map_state;
+
+	/* MediaTek QMU */
+	enum musb_qmu_req_state	qmu_state;
+	unsigned int		qmu_armed;	/* bytes handed to the QMU */
+	unsigned int		qmu_gpds;	/* GPDs the QMU has of it */
+	unsigned int		qmu_first;	/* slot of the first of them */
+	int			qmu_status;	/* nonzero: to be given back */
+	bool			qmu_fenced;	/* first GPD taken back */
 };
 
 #define to_musb_request(r)	container_of((r), struct musb_request, request)
@@ -94,6 +104,9 @@ struct musb_ep {
 	u8				busy;
 
 	u8				hb_mult;
+
+	/* GPD ring, when the MediaTek QMU moves the endpoint's data */
+	struct musb_qmu_ring		*qmu;
 };
 
 #define to_musb_ep(ep)	container_of((ep), struct musb_ep, end_point)

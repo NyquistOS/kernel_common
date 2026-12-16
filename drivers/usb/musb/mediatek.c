@@ -18,6 +18,7 @@
 #include <linux/usb/usb_phy_generic.h>
 #include "musb_core.h"
 #include "musb_dma.h"
+#include "musb_mtk_qmu.h"
 
 #define USB_L1INTS		0x00a0
 #define USB_L1INTM		0x00a4
@@ -34,6 +35,7 @@
 #define RX_INT_STATUS		BIT(1)
 #define USBCOM_INT_STATUS	BIT(2)
 #define DMA_INT_STATUS		BIT(3)
+#define QMU_INT_STATUS		BIT(5)
 
 #define DMA_INTR_STATUS_MSK	GENMASK(7, 0)
 #define DMA_INTR_UNMASK_SET_MSK	GENMASK(31, 24)
@@ -52,6 +54,7 @@ struct mtk_glue {
 	struct regulator *vusb33;
 	enum usb_role role;
 	struct usb_role_switch *role_sw;
+	struct musb_platform_ops ops;
 };
 
 static int mtk_musb_clks_get(struct mtk_glue *glue)
@@ -190,11 +193,15 @@ static irqreturn_t mtk_musb_interrupt(int irq, void *dev_id)
 			musb_readl(musb->mregs, USB_L1INTM);
 
 	if (l1_ints & (TX_INT_STATUS | RX_INT_STATUS | USBCOM_INT_STATUS))
-		retval = generic_interrupt(irq, musb);
+		retval |= generic_interrupt(irq, musb);
 
 #if defined(CONFIG_USB_INVENTRA_DMA)
 	if (l1_ints & DMA_INT_STATUS)
-		retval = dma_controller_irq(irq, musb->dma_controller);
+		retval |= dma_controller_irq(irq, musb->dma_controller);
+#endif
+#if IS_ENABLED(CONFIG_USB_MUSB_MEDIATEK_QMU)
+	if (l1_ints & QMU_INT_STATUS)
+		retval |= musb_qmu_interrupt(musb);
 #endif
 	return retval;
 }
@@ -298,7 +305,8 @@ static int mtk_musb_init(struct musb *musb)
 		    DMA_INTR_STATUS_MSK | DMA_INTR_UNMASK_SET_MSK);
 #endif
 	musb_writel(musb->mregs, USB_L1INTM, TX_INT_STATUS | RX_INT_STATUS |
-		    USBCOM_INT_STATUS | DMA_INT_STATUS);
+		    USBCOM_INT_STATUS | DMA_INT_STATUS |
+		    (musb->ops->quirks & MUSB_MTK_QMU ? QMU_INT_STATUS : 0));
 	return 0;
 
 err_phy_power_on:
@@ -446,7 +454,12 @@ static int mtk_musb_probe(struct platform_device *pdev)
 				     "failed to get vusb33\n");
 
 	pdata->config = &mtk_musb_hdrc_config;
-	pdata->platform_ops = &mtk_musb_ops;
+	glue->ops = mtk_musb_ops;
+	/* MT6765's controller moves the peripheral endpoints' data by QMU */
+	if (IS_ENABLED(CONFIG_USB_MUSB_MEDIATEK_QMU) &&
+	    of_device_is_compatible(np, "mediatek,mt6765-musb"))
+		glue->ops.quirks |= MUSB_MTK_QMU;
+	pdata->platform_ops = &glue->ops;
 	pdata->mode = usb_get_dr_mode(dev);
 
 	if (IS_ENABLED(CONFIG_USB_MUSB_HOST))

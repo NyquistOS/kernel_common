@@ -1170,9 +1170,9 @@ static void musb_enable_interrupts(struct musb *musb)
 	void __iomem    *regs = musb->mregs;
 
 	/*  Set INT enable registers, enable interrupts */
-	musb->intrtxe = musb->epmask;
+	musb->intrtxe = musb->epmask & ~musb->qmu_txmask;
 	musb_writew(regs, MUSB_INTRTXE, musb->intrtxe);
-	musb->intrrxe = musb->epmask & 0xfffe;
+	musb->intrrxe = musb->epmask & 0xfffe & ~musb->qmu_rxmask;
 	musb_writew(regs, MUSB_INTRRXE, musb->intrrxe);
 	musb_writeb(regs, MUSB_INTRUSBE, 0xf7);
 

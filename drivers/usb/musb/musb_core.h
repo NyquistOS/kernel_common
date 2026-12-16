@@ -143,6 +143,7 @@ struct musb_io;
  */
 struct musb_platform_ops {
 
+#define MUSB_MTK_QMU		BIT(10)
 #define MUSB_G_NO_SKB_RESERVE	BIT(9)
 #define MUSB_DA8XX		BIT(8)
 #define MUSB_PRESERVE_SESSION	BIT(7)
@@ -291,6 +292,14 @@ struct musb {
 	u16			hwvers;
 
 	u16			intrrxe;
+	/* MediaTek QMU: the GPD rings of the peripheral endpoints */
+	void			*qmu_gpd;
+	dma_addr_t		qmu_gpd_dma;
+	unsigned int		qmu_rings;
+	/* endpoints whose interrupts the QMU's take the place of */
+	u16			qmu_txmask;
+	u16			qmu_rxmask;
+
 	u16			intrtxe;
 /* this hub status bit is reserved by USB 2.0 and not seen by usbcore */
 #define MUSB_PORT_STAT_RESUME	(1 << 31)

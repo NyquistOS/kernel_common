@@ -141,7 +141,10 @@ __acquires(ep->musb->lock)
 	ep->busy = 1;
 	spin_unlock(&musb->lock);
 
-	if (!dma_mapping_error(&musb->g.dev, request->dma))
+	if (ep->qmu)
+		usb_gadget_unmap_request_by_dev(musb->controller, request,
+						ep->is_in);
+	else if (!dma_mapping_error(&musb->g.dev, request->dma))
 		unmap_dma_buffer(req, musb);
 
 	trace_musb_req_gb(req);
@@ -413,6 +416,10 @@ void musb_g_tx(struct musb *musb, u8 epnum)
 	struct musb_ep		*musb_ep = &musb->endpoints[epnum].ep_in;
 	void __iomem		*epio = musb->endpoints[epnum].regs;
 	struct dma_channel	*dma;
+
+	/* The QMU's interrupts report the endpoint's transfers */
+	if (musb_ep->qmu)
+		return;
 
 	musb_ep_select(mbase, epnum);
 	req = next_request(musb_ep);
@@ -804,6 +811,10 @@ void musb_g_rx(struct musb *musb, u8 epnum)
 	else
 		musb_ep = &hw_ep->ep_out;
 
+	/* The QMU's interrupts report the endpoint's transfers */
+	if (musb_ep->qmu)
+		return;
+
 	musb_ep_select(mbase, epnum);
 
 	req = next_request(musb_ep);
@@ -1052,7 +1063,10 @@ static int musb_gadget_enable(struct usb_ep *ep,
 	/* NOTE:  all the I/O code _should_ work fine without DMA, in case
 	 * for some reason you run out of channels here.
 	 */
-	if (is_dma_capable() && musb->dma_controller) {
+	if (musb_ep->qmu) {
+		musb_ep->dma = NULL;
+		musb_qmu_ep_enable(musb_ep);
+	} else if (is_dma_capable() && musb->dma_controller) {
 		struct dma_controller	*c = musb->dma_controller;
 
 		musb_ep->dma = c->channel_alloc(c, hw_ep,
@@ -1110,6 +1124,8 @@ static int musb_gadget_disable(struct usb_ep *ep)
 	}
 
 	/* abort all pending DMA and requests */
+	if (musb_ep->qmu)
+		musb_qmu_ep_disable(musb_ep);
 	nuke(musb_ep, -ESHUTDOWN);
 
 	musb_ep->desc = NULL;
@@ -1164,6 +1180,10 @@ void musb_ep_restart(struct musb *musb, struct musb_request *req)
 {
 	u16 csr;
 	void __iomem *epio = req->ep->hw_ep->regs;
+
+	/* The QMU still has the endpoint's requests */
+	if (req->ep->qmu)
+		return;
 
 	trace_musb_req_start(req);
 	musb_ep_select(musb->mregs, req->epnum);
@@ -1228,7 +1248,14 @@ static int musb_gadget_queue(struct usb_ep *ep, struct usb_request *req,
 	request->epnum = musb_ep->current_epnum;
 	request->tx = musb_ep->is_in;
 
-	map_dma_buffer(request, musb, musb_ep);
+	if (musb_ep->qmu) {
+		status = usb_gadget_map_request_by_dev(musb->controller, req,
+						       musb_ep->is_in);
+		if (status)
+			goto out;
+	} else {
+		map_dma_buffer(request, musb, musb_ep);
+	}
 
 	spin_lock_irqsave(&musb->lock, lockflags);
 
@@ -1237,12 +1264,21 @@ static int musb_gadget_queue(struct usb_ep *ep, struct usb_request *req,
 		musb_dbg(musb, "req %p queued to %s while ep %s",
 				req, ep->name, "disabled");
 		status = -ESHUTDOWN;
-		unmap_dma_buffer(request, musb);
+		if (musb_ep->qmu)
+			usb_gadget_unmap_request_by_dev(musb->controller, req,
+							musb_ep->is_in);
+		else
+			unmap_dma_buffer(request, musb);
 		goto unlock;
 	}
 
 	/* add request to the list */
 	list_add_tail(&request->list, &musb_ep->req_list);
+
+	if (musb_ep->qmu) {
+		musb_qmu_queue(musb_ep, request);
+		goto unlock;
+	}
 
 	/* it this is the head of the queue, start i/o ... */
 	if (!musb_ep->busy && &request->list == musb_ep->req_list.next) {
@@ -1258,6 +1294,7 @@ static int musb_gadget_queue(struct usb_ep *ep, struct usb_request *req,
 
 unlock:
 	spin_unlock_irqrestore(&musb->lock, lockflags);
+out:
 	pm_runtime_mark_last_busy(musb->controller);
 	pm_runtime_put_autosuspend(musb->controller);
 
@@ -1288,6 +1325,11 @@ static int musb_gadget_dequeue(struct usb_ep *ep, struct usb_request *request)
 		dev_err(musb->controller, "request %p not queued to %s\n",
 				request, ep->name);
 		status = -EINVAL;
+		goto done;
+	}
+
+	if (musb_ep->qmu) {
+		musb_qmu_dequeue(musb_ep, req);
 		goto done;
 	}
 
@@ -1791,6 +1833,13 @@ int musb_gadget_setup(struct musb *musb)
 	INIT_DELAYED_WORK(&musb->gadget_work, musb_gadget_work);
 	musb_g_init_endpoints(musb);
 
+	if (IS_ENABLED(CONFIG_USB_MUSB_MEDIATEK_QMU) &&
+	    (musb->ops->quirks & MUSB_MTK_QMU)) {
+		status = musb_qmu_init(musb);
+		if (status)
+			return status;
+	}
+
 	musb->is_active = 0;
 	musb_platform_try_idle(musb, 0);
 
@@ -1800,6 +1849,7 @@ int musb_gadget_setup(struct musb *musb)
 
 	return 0;
 err:
+	musb_qmu_exit(musb);
 	musb->g.dev.parent = NULL;
 	device_unregister(&musb->g.dev);
 	return status;
@@ -1812,6 +1862,7 @@ void musb_gadget_cleanup(struct musb *musb)
 
 	cancel_delayed_work_sync(&musb->gadget_work);
 	usb_del_gadget_udc(&musb->g);
+	musb_qmu_exit(musb);
 }
 
 /*

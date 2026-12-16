@@ -329,6 +329,7 @@ void musb_init_debugfs(struct musb *musb)
 	musb->debugfs_root = root;
 
 	debugfs_create_file("regdump", S_IRUGO, root, musb, &musb_regdump_fops);
+	musb_qmu_debugfs_init(musb, root);
 	debugfs_create_file("testmode", S_IRUGO | S_IWUSR, root, musb,
 			    &musb_test_mode_fops);
 	debugfs_create_file("softconnect", S_IRUGO | S_IWUSR, root, musb,
