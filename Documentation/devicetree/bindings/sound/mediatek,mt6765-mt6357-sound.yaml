@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/mediatek,mt6765-mt6357-sound.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6765 sound card with the MT6357 codec
+
+maintainers:
+  - Iscle <albertiscle9@gmail.com>
+
+description: |
+  Sound card of MT6765 boards: the front ends of the MT6765 audio front
+  end, its back ends (the ADDA uplink from the MT6357 ADCs, the I2S1 and I2S3
+  outputs) and the codecs the board connects to them. Back ends without a
+  dai-link node run with no codec.
+
+allOf:
+  - $ref: sound-card-common.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6765-mt6357-sound
+
+  mediatek,platform:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The MT6765 audio front end.
+
+  mediatek,aux-devs:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    description:
+      Auxiliary devices on the board's audio paths, such as an audio switch
+      between a codec and a jack.
+
+  mediatek,accdet:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The MT6357's jack detector. With it the card has a headset jack, which
+      enables the Headphone and Headset Mic pins and reports the buttons.
+
+  pinctrl-names:
+    items:
+      - const: default
+      - const: mtkaif_on
+    description:
+      The pins of the MT6357 interface (MTKAIF), parked while the uplink is
+      off (default) and muxed to the interface while it runs (mtkaif_on).
+
+  pinctrl-0: true
+
+  pinctrl-1: true
+
+patternProperties:
+  "^dai-link-[0-9]+$":
+    type: object
+    description: A back end and its codecs.
+
+    properties:
+      link-name:
+        description: The back end.
+        enum:
+          - ADDA_BE
+          - I2S1_BE
+          - I2S3_BE
+
+      codec:
+        type: object
+        description: The codecs of the back end.
+
+        properties:
+          sound-dai:
+            minItems: 1
+            maxItems: 2
+
+        required:
+          - sound-dai
+
+        additionalProperties: false
+
+      dai-format:
+        description: The format of the back end's link.
+        const: i2s
+
+    required:
+      - link-name
+      - codec
+
+    additionalProperties: false
+
+required:
+  - compatible
+  - mediatek,platform
+  - audio-routing
+  - pinctrl-names
+  - pinctrl-0
+  - pinctrl-1
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    sound {
+        compatible = "mediatek,mt6765-mt6357-sound";
+        model = "ZAQE P30";
+        mediatek,platform = <&afe>;
+        mediatek,aux-devs = <&anti_pop>;
+        mediatek,accdet = <&accdet>;
+        audio-routing =
+            "Anti-Pop IN", "DAC OUT",
+            "Headphone", "Anti-Pop OUT",
+            "AIN0", "Internal Mic",
+            "AIN1", "Headset Mic";
+        pinctrl-names = "default", "mtkaif_on";
+        pinctrl-0 = <&mtkaif_off_pins>;
+        pinctrl-1 = <&mtkaif_on_pins>;
+
+        dai-link-0 {
+            link-name = "I2S1_BE";
+
+            codec {
+                sound-dai = <&dac>;
+            };
+        };
+
+        dai-link-1 {
+            link-name = "ADDA_BE";
+
+            codec {
+                sound-dai = <&mt6357_codec>;
+            };
+        };
+    };
