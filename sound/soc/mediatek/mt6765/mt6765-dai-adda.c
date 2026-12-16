@@ -155,14 +155,12 @@ static const struct snd_soc_dapm_widget mtk_dai_adda_widgets[] = {
 			      mtk_adda_ul_event, SND_SOC_DAPM_POST_PMD),
 
 	SND_SOC_DAPM_CLOCK_SUPPLY("aud_adc_clk"),
-	SND_SOC_DAPM_CLOCK_SUPPLY("mtkaif_26m_clk"),
 };
 
 static const struct snd_soc_dapm_route mtk_dai_adda_routes[] = {
 	{"ADDA Capture", NULL, "ADDA Enable"},
 	{"ADDA Capture", NULL, "AUD_PAD_TOP"},
 	{"ADDA Capture", NULL, "ADDA Capture Enable"},
-	{"ADDA Capture", NULL, "mtkaif_26m_clk"},
 	{"ADDA Capture", NULL, "aud_adc_clk"},
 };
 

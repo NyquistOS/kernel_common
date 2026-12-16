@@ -5,8 +5,10 @@
  * Copyright (C) 2026 Iscle <albertiscle9@gmail.com>
  *
  * The AFE runs from 26 MHz (audio_sel) on the infra audio bus
- * (aud_intbus_sel). Its I2S engines take their bit clocks from the HD
- * engen, APLL1 / 8, as 26 MHz divides to no multiple of 64 fs. APLL1 is the
+ * (aud_intbus_sel), behind two infra gates: its bus clock and the 26 MHz
+ * one, which the binding names after the MTKAIF but which the whole AFE
+ * needs. Its I2S engines take their bit clocks from the HD engen, APLL1 / 8,
+ * as 26 MHz divides to no multiple of 64 fs. APLL1 is the
  * only audio PLL: 180.6336 MHz for the 44.1 kHz rate family and 196.608 MHz
  * for the 48 kHz one, so an engen of 22.5792 or 24.576 MHz. The AFE keeps
  * the two families in separate clock domains, each with its engen enable
@@ -31,6 +33,7 @@ enum {
 	CLK_I2S3_BCLK,
 	CLK_I2S4_BCLK,
 	CLK_INFRA_AUDIO,
+	CLK_INFRA_AUDIO_26M,
 	CLK_MUX_AUDIO,
 	CLK_MUX_AUDIO_INTBUS,
 	CLK_TOP_SYSPLL1_D4,
@@ -51,6 +54,7 @@ static const char *const aud_clks[CLK_NUM] = {
 	[CLK_I2S3_BCLK] = "aud_i2s3_bclk_clk",
 	[CLK_I2S4_BCLK] = "aud_i2s4_bclk_clk",
 	[CLK_INFRA_AUDIO] = "aud_infra_clk",
+	[CLK_INFRA_AUDIO_26M] = "mtkaif_26m_clk",
 	[CLK_MUX_AUDIO] = "top_mux_audio",
 	[CLK_MUX_AUDIO_INTBUS] = "top_mux_aud_intbus",
 	[CLK_TOP_SYSPLL1_D4] = "top_syspll1_d4",
@@ -134,7 +138,12 @@ static void mt6765_mux_disable(struct mtk_base_afe *afe, int mux)
 	clk_disable_unprepare(afe_priv->clk[mux]);
 }
 
-/* The bus side: what the CPU needs to reach the AFE registers */
+/*
+ * The bus side: what the CPU needs to reach the AFE registers, and the infra
+ * 26 MHz gate. The registers answer without the latter, but the AFE does not
+ * run: a memory interface fills its FIFO and stalls, and no I2S engine sends
+ * a bit clock.
+ */
 int mt6765_afe_enable_bus(struct mtk_base_afe *afe)
 {
 	struct mt6765_afe_private *afe_priv = afe->platform_priv;
@@ -147,9 +156,16 @@ int mt6765_afe_enable_bus(struct mtk_base_afe *afe)
 		return ret;
 	}
 
+	ret = clk_prepare_enable(afe_priv->clk[CLK_INFRA_AUDIO_26M]);
+	if (ret) {
+		dev_err(afe->dev, "failed to enable %s: %d\n",
+			aud_clks[CLK_INFRA_AUDIO_26M], ret);
+		goto err_infra;
+	}
+
 	ret = mt6765_mux_enable(afe, CLK_MUX_AUDIO, CLK_CLK26M);
 	if (ret)
-		goto err_infra;
+		goto err_infra_26m;
 
 	ret = mt6765_mux_enable(afe, CLK_MUX_AUDIO_INTBUS, CLK_TOP_SYSPLL1_D4);
 	if (ret)
@@ -159,6 +175,8 @@ int mt6765_afe_enable_bus(struct mtk_base_afe *afe)
 
 err_audio:
 	clk_disable_unprepare(afe_priv->clk[CLK_MUX_AUDIO]);
+err_infra_26m:
+	clk_disable_unprepare(afe_priv->clk[CLK_INFRA_AUDIO_26M]);
 err_infra:
 	clk_disable_unprepare(afe_priv->clk[CLK_INFRA_AUDIO]);
 	return ret;
@@ -170,6 +188,7 @@ void mt6765_afe_disable_bus(struct mtk_base_afe *afe)
 
 	mt6765_mux_disable(afe, CLK_MUX_AUDIO_INTBUS);
 	clk_disable_unprepare(afe_priv->clk[CLK_MUX_AUDIO]);
+	clk_disable_unprepare(afe_priv->clk[CLK_INFRA_AUDIO_26M]);
 	clk_disable_unprepare(afe_priv->clk[CLK_INFRA_AUDIO]);
 }
 

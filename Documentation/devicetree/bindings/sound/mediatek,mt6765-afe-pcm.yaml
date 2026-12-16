@@ -48,7 +48,7 @@ properties:
       - description: I2S3 bit clock gate
       - description: I2S4 bit clock gate
       - description: Infra audio bus clock
-      - description: Infra audio 26 MHz clock of the MTKAIF interface
+      - description: Infra audio 26 MHz clock, which the whole AFE needs
       - description: Mux of the audio clock
       - description: Mux of the audio internal bus clock
       - description: Main PLL divided by 4, for the audio internal bus
