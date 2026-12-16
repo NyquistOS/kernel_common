@@ -181,3 +181,8 @@ CONFIG_SND_SOC_MT6765_MT6357=m
 CONFIG_SND_SOC_MT6357_ACCDET=m
 CONFIG_SND_SOC_ES9018K2M=m
 CONFIG_SND_SOC_WSP6580Q=m
+
+# Video decoder: the VCODEC core, programmed by the CPU (it has no video
+# co-processor), as a V4L2 stateless decoder for H.264, HEVC and MPEG-2
+CONFIG_VIDEO_MEDIATEK_VCODEC_NOFW=y
+CONFIG_VIDEO_MEDIATEK_VCODEC=m
