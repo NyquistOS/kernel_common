@@ -36,6 +36,19 @@ config SND_SOC_MT2701_WM8960
 	  Select Y if you have such device.
 	  If unsure select "N".
 
+config SND_SOC_MT6765
+	tristate "ASoC support for MediaTek MT6765 chip"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on COMMON_CLK
+	select MFD_SYSCON
+	select SND_SOC_MEDIATEK
+	help
+	  This adds ASoC platform driver support for the MediaTek MT6765
+	  audio front end: its memory interfaces, I2S outputs and ADDA
+	  uplink, for use with other codecs.
+	  Select Y if you have such device.
+	  If unsure select "N".
+
 config SND_SOC_MT6797
 	tristate "ASoC support for Mediatek MT6797 chip"
 	depends on ARCH_MEDIATEK
