@@ -719,7 +719,7 @@ static int mt_pga_right_event(struct snd_soc_dapm_widget *w,
 		/* Audio R ADC input sel : off, disable audio R ADC */
 		regmap_update_bits(priv->regmap, MT6357_AUDENC_ANA_CON1,
 				   MT6357_AUDADCRPWRUP_MASK, MT6357_AUDADCRPWRDOWN);
-		regmap_update_bits(priv->regmap, MT6357_AUDENC_ANA_CON0,
+		regmap_update_bits(priv->regmap, MT6357_AUDENC_ANA_CON1,
 				   MT6357_AUDADCRINPUTSEL_MASK, MT6357_AUDADCRINPUTSEL_IDLE);
 		/* R preamplifier ACC */
 		regmap_update_bits(priv->regmap, MT6357_AUDENC_ANA_CON1,
