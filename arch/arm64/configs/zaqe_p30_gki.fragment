@@ -187,3 +187,26 @@ CONFIG_SND_SOC_WSP6580Q=m
 # co-processor), as a V4L2 stateless decoder for H.264, HEVC and MPEG-2
 CONFIG_VIDEO_MEDIATEK_VCODEC_NOFW=y
 CONFIG_VIDEO_MEDIATEK_VCODEC=m
+
+# Trusty TEE. Trusty runs as an FF-A Secure Partition (S-EL1) under the
+# TF-A EL3 SPMC; Linux is the FF-A normal world. The core driver reaches
+# Trusty over the ARM FF-A transport (FFA_MSG_SEND_DIRECT_REQ), and shares
+# memory for virtio/tipc with FFA_MEM_SHARE. The legacy raw-SMC transport
+# is not used on this device. The devices come from the trusty-ffa node of
+# the device tree, whose trusty-irq child takes Trusty's doorbell: the EL3
+# SPMC has no FF-A notifications, so the doorbell is how Trusty asks for
+# CPU time, and it also signals the virtio queues. Built as GKI vendor
+# modules (loaded from vendor_dlkm; see the modules.* lists in
+# device/zaqe/p30).
+CONFIG_ARM_FFA_TRANSPORT=m
+CONFIG_TRUSTY=m
+CONFIG_TRUSTY_FFA_TRANSPORT=m
+# CONFIG_TRUSTY_SMC_TRANSPORT is not set
+CONFIG_TRUSTY_IRQ=y
+CONFIG_TRUSTY_LOG=m
+CONFIG_TRUSTY_VIRTIO=m
+CONFIG_TRUSTY_VIRTIO_IPC=m
+# CONFIG_TRUSTY_VIRTIO_POLL_VQUEUES is not set
+# CONFIG_TRUSTY_POPULATE is not set
+# No stdcall test service on this build.
+# CONFIG_TRUSTY_TEST is not set
