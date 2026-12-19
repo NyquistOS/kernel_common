@@ -1159,6 +1159,36 @@
 			};
 		};
 	};
+
+	/*
+	 * The boot firmware runs Trusty as an FF-A secure partition under the
+	 * TF-A EL3 SPMC. That SPMC has no FF-A notifications, so Trusty asks
+	 * for CPU time the classic way: after taking a secure interrupt it
+	 * rings a doorbell, non-secure SGI 13, on that CPU, and trusty-irq
+	 * answers with a NOP call. ipi-range maps the SGIs Trusty names, 8 -
+	 * 15, to the same GIC SGIs; Linux itself uses SGIs 0 - 7.
+	 */
+	trusty-ffa {
+		compatible = "android,trusty-ffa-v1";
+
+		trusty-core {
+			compatible = "android,trusty-core-v1";
+
+			irq {
+				compatible = "android,trusty-irq-v1";
+				interrupt-parent = <&gic>;
+				ipi-range = <8 15 8>;
+			};
+
+			log {
+				compatible = "android,trusty-log-v1";
+			};
+
+			virtio {
+				compatible = "android,trusty-virtio-v1";
+			};
+		};
+	};
 };
 
 /* The pins of the I2S1 engine, which feeds the DACs */
