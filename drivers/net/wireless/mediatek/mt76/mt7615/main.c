@@ -39,6 +39,9 @@ static int mt7615_start(struct ieee80211_hw *hw)
 
 	running = mt7615_dev_running(dev);
 
+	/* after a reset, mac80211 enables the beacons anew */
+	phy->n_beacon_vif = 0;
+
 	if (!running) {
 		ret = mt7615_mcu_set_pm(dev, 0, 0);
 		if (ret)
@@ -686,6 +689,7 @@ static void mt7615_cnm_bss_ap_changed(struct mt7615_phy *phy,
 	if (info->enable_beacon) {
 		bool held;
 
+		mt7615_mac_set_beacon_filter(phy, vif, true);
 		held = mt7615_cnm_hold_channel(phy, vif, jiffies_to_msecs(HZ),
 					       MT7615_ROC_REQ_GO_START_BSS);
 		mt7615_mcu_set_bss_conn(phy, vif);
@@ -697,6 +701,7 @@ static void mt7615_cnm_bss_ap_changed(struct mt7615_phy *phy,
 		mt7615_mcu_add_beacon(dev, hw, vif, false);
 		mt7615_mcu_set_bss_created(dev, vif, false);
 		mt7615_mcu_set_bss_conn(phy, vif);
+		mt7615_mac_set_beacon_filter(phy, vif, false);
 	}
 }
 
@@ -764,7 +769,8 @@ static void mt7615_bss_info_changed(struct ieee80211_hw *hw,
 		mt7615_mac_set_beacon_filter(phy, vif, vif->cfg.assoc);
 	else if ((changed & BSS_CHANGED_BEACON_INFO) && vif->cfg.assoc &&
 		 mt7615_firmware_offload(dev))
-		mt7615_mcu_set_bss_pm(dev, vif, !phy->n_beacon_vif);
+		mt7615_mcu_set_bss_pm(dev, vif, !phy->n_beacon_vif ||
+						mt7615_firmware_cnm(dev));
 
 	if (changed & BSS_CHANGED_PS)
 		mt76_connac_mcu_set_vif_ps(&dev->mt76, vif);

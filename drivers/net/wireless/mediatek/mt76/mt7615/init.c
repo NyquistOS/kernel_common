@@ -74,7 +74,7 @@ mt7615_phy_init(struct mt7615_dev *dev)
 }
 
 static void
-mt7615_init_mac_chain(struct mt7615_dev *dev, int chain)
+mt7615_init_mac_tuning(struct mt7615_dev *dev, int chain)
 {
 	u32 val;
 
@@ -115,6 +115,18 @@ mt7615_init_mac_chain(struct mt7615_dev *dev, int chain)
 		FIELD_PREP(MT_AGG_ARxCR_LIMIT(5), MT7615_RATE_RETRY - 1) |
 		FIELD_PREP(MT_AGG_ARxCR_LIMIT(6), MT7615_RATE_RETRY - 1) |
 		FIELD_PREP(MT_AGG_ARxCR_LIMIT(7), MT7615_RATE_RETRY - 1));
+}
+
+static void
+mt7615_init_mac_chain(struct mt7615_dev *dev, int chain)
+{
+	/*
+	 * The channel manager firmware controls the rates, and has set the MAC
+	 * up for that. With other rules for the retries, those of a whole
+	 * aggregate can end up at a rate at which none gets through.
+	 */
+	if (!mt7615_firmware_cnm(dev))
+		mt7615_init_mac_tuning(dev, chain);
 
 	mt76_clear(dev, MT_DMA_RCFR0(chain), MT_DMA_RCFR0_MCU_RX_TDLS);
 	if (!mt7615_firmware_offload(dev)) {
@@ -133,12 +145,8 @@ mt7615_init_mac_chain(struct mt7615_dev *dev, int chain)
 }
 
 static void
-mt7615_mac_init(struct mt7615_dev *dev)
+mt7615_mac_init_tuning(struct mt7615_dev *dev)
 {
-	int i;
-
-	mt7615_init_mac_chain(dev, 0);
-
 	mt76_rmw_field(dev, MT_TMAC_CTCR0,
 		       MT_TMAC_CTCR0_INS_DDLMT_REFTIME, 0x3f);
 	mt76_rmw_field(dev, MT_TMAC_CTCR0,
@@ -160,6 +168,17 @@ mt7615_mac_init(struct mt7615_dev *dev)
 		MT_AGG_ARCR_RATE_DOWN_RATIO_EN |
 		FIELD_PREP(MT_AGG_ARCR_RATE_DOWN_RATIO, 1) |
 		FIELD_PREP(MT_AGG_ARCR_RATE_UP_EXTRA_TH, 4));
+}
+
+static void
+mt7615_mac_init(struct mt7615_dev *dev)
+{
+	int i;
+
+	mt7615_init_mac_chain(dev, 0);
+
+	if (!mt7615_firmware_cnm(dev))
+		mt7615_mac_init_tuning(dev);
 
 	for (i = 0; i < MT7615_WTBL_SIZE; i++)
 		mt7615_mac_wtbl_update(dev, i,
@@ -178,7 +197,7 @@ mt7615_mac_init(struct mt7615_dev *dev)
 	if (is_mt7663(&dev->mt76)) {
 		mt76_wr(dev, MT_WF_AGG(0x160), 0x5c341c02);
 		mt76_wr(dev, MT_WF_AGG(0x164), 0x70708040);
-	} else {
+	} else if (!is_mt6765(&dev->mt76)) {
 		mt7615_init_mac_chain(dev, 1);
 	}
 	mt7615_mcu_set_rx_hdr_trans_blacklist(dev);

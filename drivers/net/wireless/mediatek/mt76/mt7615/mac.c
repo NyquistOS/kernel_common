@@ -145,6 +145,10 @@ void mt7615_mac_set_timing(struct mt7615_phy *phy)
 	if (!test_bit(MT76_STATE_RUNNING, &phy->mt76->state))
 		return;
 
+	/* it takes the slot time from the BSS, and has timeouts of its own */
+	if (mt7615_firmware_cnm(dev))
+		return;
+
 	if (is_5ghz)
 		sifs = 16;
 	else
@@ -2193,6 +2197,10 @@ void mt7615_pm_power_save_work(struct work_struct *work)
 	dev = (struct mt7615_dev *)container_of(work, struct mt7615_dev,
 						pm.ps_work.work);
 
+	/* turned off with this already on its way */
+	if (!dev->pm.enable)
+		return;
+
 	delta = dev->pm.idle_timeout;
 	if (test_bit(MT76_HW_SCANNING, &dev->mphy.state) ||
 	    test_bit(MT76_HW_SCHED_SCANNING, &dev->mphy.state))
@@ -2213,8 +2221,11 @@ void mt7615_pm_power_save_work(struct work_struct *work)
 
 	if (!mt7615_mcu_set_fw_ctrl(dev) &&
 	    test_bit(MT76_STATE_PM, &dev->mphy.state)) {
-		/* it would only wake the firmware up again */
-		cancel_delayed_work_sync(&dev->mphy.mac_work);
+		/*
+		 * It would only wake the firmware up again. Not waited for: it
+		 * may wait for a mutex whose holder waits for this work.
+		 */
+		cancel_delayed_work(&dev->mphy.mac_work);
 		return;
 	}
 out:
@@ -2434,6 +2445,29 @@ stop:
 	return 0;
 }
 
+/*
+ * A firmware that owns the WMAC dozes with the receiver off, and the stations
+ * of a beaconing BSS cannot wake it: keep the ownership meanwhile. The mac
+ * work, which otherwise waits for a wakeup, then runs all the time.
+ */
+static void mt7615_pm_set_beaconing(struct mt7615_phy *phy, bool beaconing)
+{
+	struct mt7615_dev *dev = phy->dev;
+	struct mt76_connac_pm *pm = &dev->pm;
+	bool enable = pm->enable_user && !beaconing;
+
+	if (enable == pm->enable)
+		return;
+
+	pm->enable = enable;
+	if (enable)
+		return;
+
+	mt76_connac_pm_wake(&dev->mphy, pm);
+	ieee80211_queue_delayed_work(phy->mt76->hw, &phy->mt76->mac_work,
+				     mt7615_get_macwork_timeout(dev));
+}
+
 int mt7615_mac_set_beacon_filter(struct mt7615_phy *phy,
 				 struct ieee80211_vif *vif,
 				 bool enable)
@@ -2460,11 +2494,12 @@ int mt7615_mac_set_beacon_filter(struct mt7615_phy *phy,
 		break;
 	}
 
-	/* a beaconing WMAC serves its stations: keep it awake */
 	if (is_mt6765(&dev->mt76))
-		dev->pm.enable = dev->pm.enable_user && !phy->n_beacon_vif;
+		mt7615_pm_set_beaconing(phy, phy->n_beacon_vif);
 
-	err = mt7615_mcu_set_bss_pm(dev, vif, !phy->n_beacon_vif);
+	/* the channel manager firmware handles each BSS on its own */
+	err = mt7615_mcu_set_bss_pm(dev, vif, !phy->n_beacon_vif ||
+					      mt7615_firmware_cnm(dev));
 	if (err)
 		return err;
 
