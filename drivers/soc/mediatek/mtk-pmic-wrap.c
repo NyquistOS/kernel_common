@@ -16,6 +16,8 @@
 
 #define PWRAP_POLL_DELAY_US	10
 #define PWRAP_POLL_TIMEOUT_US	10000
+/* A PMIC access takes a few microseconds: less than it takes to sleep */
+#define PWRAP_SPIN_US		20
 
 #define PWRAP_MT8135_BRIDGE_IORD_ARB_EN		0x4
 #define PWRAP_MT8135_BRIDGE_WACS3_EN		0x10
@@ -1444,14 +1446,29 @@ static bool pwrap_is_fsm_idle_and_sync_idle(struct pmic_wrapper *wrp)
 		(val & PWRAP_STATE_SYNC_IDLE0);
 }
 
-static int pwrap_read16(struct pmic_wrapper *wrp, u32 adr, u32 *rdata)
+/*
+ * Wait for the state of an access. It is normally there after a few reads, so
+ * only sleep if it is not: each sleep costs a timer interrupt and two context
+ * switches, several times the duration of the access itself.
+ */
+static int pwrap_wait_for(struct pmic_wrapper *wrp,
+			  bool (*cond)(struct pmic_wrapper *wrp))
 {
 	bool tmp;
+
+	if (!readx_poll_timeout_atomic(cond, wrp, tmp, tmp, 1, PWRAP_SPIN_US))
+		return 0;
+
+	return readx_poll_timeout(cond, wrp, tmp, tmp, PWRAP_POLL_DELAY_US,
+				  PWRAP_POLL_TIMEOUT_US);
+}
+
+static int pwrap_read16(struct pmic_wrapper *wrp, u32 adr, u32 *rdata)
+{
 	int ret;
 	u32 val;
 
-	ret = readx_poll_timeout(pwrap_is_fsm_idle, wrp, tmp, tmp,
-				 PWRAP_POLL_DELAY_US, PWRAP_POLL_TIMEOUT_US);
+	ret = pwrap_wait_for(wrp, pwrap_is_fsm_idle);
 	if (ret) {
 		pwrap_leave_fsm_vldclr(wrp);
 		return ret;
@@ -1463,8 +1480,7 @@ static int pwrap_read16(struct pmic_wrapper *wrp, u32 adr, u32 *rdata)
 		val = (adr >> 1) << 16;
 	pwrap_writel(wrp, val, PWRAP_WACS2_CMD);
 
-	ret = readx_poll_timeout(pwrap_is_fsm_vldclr, wrp, tmp, tmp,
-				 PWRAP_POLL_DELAY_US, PWRAP_POLL_TIMEOUT_US);
+	ret = pwrap_wait_for(wrp, pwrap_is_fsm_vldclr);
 	if (ret)
 		return ret;
 
@@ -1481,13 +1497,11 @@ static int pwrap_read16(struct pmic_wrapper *wrp, u32 adr, u32 *rdata)
 
 static int pwrap_read32(struct pmic_wrapper *wrp, u32 adr, u32 *rdata)
 {
-	bool tmp;
 	int ret, msb;
 
 	*rdata = 0;
 	for (msb = 0; msb < 2; msb++) {
-		ret = readx_poll_timeout(pwrap_is_fsm_idle, wrp, tmp, tmp,
-					 PWRAP_POLL_DELAY_US, PWRAP_POLL_TIMEOUT_US);
+		ret = pwrap_wait_for(wrp, pwrap_is_fsm_idle);
 
 		if (ret) {
 			pwrap_leave_fsm_vldclr(wrp);
@@ -1497,8 +1511,7 @@ static int pwrap_read32(struct pmic_wrapper *wrp, u32 adr, u32 *rdata)
 		pwrap_writel(wrp, ((msb << 30) | (adr << 16)),
 			     PWRAP_WACS2_CMD);
 
-		ret = readx_poll_timeout(pwrap_is_fsm_vldclr, wrp, tmp, tmp,
-					 PWRAP_POLL_DELAY_US, PWRAP_POLL_TIMEOUT_US);
+		ret = pwrap_wait_for(wrp, pwrap_is_fsm_vldclr);
 		if (ret)
 			return ret;
 
@@ -1518,11 +1531,9 @@ static int pwrap_read(struct pmic_wrapper *wrp, u32 adr, u32 *rdata)
 
 static int pwrap_write16(struct pmic_wrapper *wrp, u32 adr, u32 wdata)
 {
-	bool tmp;
 	int ret;
 
-	ret = readx_poll_timeout(pwrap_is_fsm_idle, wrp, tmp, tmp,
-				 PWRAP_POLL_DELAY_US, PWRAP_POLL_TIMEOUT_US);
+	ret = pwrap_wait_for(wrp, pwrap_is_fsm_idle);
 	if (ret) {
 		pwrap_leave_fsm_vldclr(wrp);
 		return ret;
@@ -1541,12 +1552,10 @@ static int pwrap_write16(struct pmic_wrapper *wrp, u32 adr, u32 wdata)
 
 static int pwrap_write32(struct pmic_wrapper *wrp, u32 adr, u32 wdata)
 {
-	bool tmp;
 	int ret, msb, rdata;
 
 	for (msb = 0; msb < 2; msb++) {
-		ret = readx_poll_timeout(pwrap_is_fsm_idle, wrp, tmp, tmp,
-					 PWRAP_POLL_DELAY_US, PWRAP_POLL_TIMEOUT_US);
+		ret = pwrap_wait_for(wrp, pwrap_is_fsm_idle);
 		if (ret) {
 			pwrap_leave_fsm_vldclr(wrp);
 			return ret;
