@@ -19,6 +19,7 @@ struct mtk_ccifreq_platform_data {
 	int proc_max_volt;
 	int sram_min_volt;
 	int sram_max_volt;
+	bool pll_hopping;	/* the PLL glides to its new rate */
 };
 
 struct mtk_ccifreq_drv {
@@ -29,6 +30,7 @@ struct mtk_ccifreq_drv {
 	struct clk *cci_clk;
 	struct clk *inter_clk;
 	int inter_voltage;
+	int pre_voltage;
 	unsigned long pre_freq;
 	/* Avoid race condition for regulators between notify and policy */
 	struct mutex reg_lock;
@@ -47,6 +49,9 @@ static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
 	if (!drv->sram_reg) {
 		ret = regulator_set_voltage(drv->proc_reg, new_voltage,
 					    drv->soc_data->proc_max_volt);
+		if (!ret)
+			drv->pre_voltage = new_voltage;
+
 		return ret;
 	}
 
@@ -120,6 +125,8 @@ static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
 		}
 	} while (voltage != new_voltage || vsram != new_vsram);
 
+	drv->pre_voltage = new_voltage;
+
 	return 0;
 }
 
@@ -154,12 +161,11 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 	voltage = dev_pm_opp_get_voltage(opp);
 	dev_pm_opp_put(opp);
 
-	pre_voltage = regulator_get_voltage(drv->proc_reg);
-	if (pre_voltage < 0) {
-		dev_err(dev, "invalid vproc value: %d\n", pre_voltage);
-		ret = pre_voltage;
-		goto out_unlock;
-	}
+	/*
+	 * Compare with what the CCI asked for, not with the regulator: a CPU
+	 * cluster that shares it may hold it higher for the moment.
+	 */
+	pre_voltage = drv->pre_voltage;
 
 	/* scale up: set voltage first then freq. */
 	target_voltage = max(inter_voltage, voltage);
@@ -171,11 +177,16 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 		}
 	}
 
-	/* switch the cci clock to intermediate clock source. */
-	ret = clk_set_parent(drv->cci_clk, drv->inter_clk);
-	if (ret) {
-		dev_err(dev, "failed to re-parent cci clock\n");
-		goto out_restore_voltage;
+	/*
+	 * switch the cci clock to intermediate clock source, unless its PLL
+	 * glides from one rate to the other.
+	 */
+	if (!drv->soc_data->pll_hopping) {
+		ret = clk_set_parent(drv->cci_clk, drv->inter_clk);
+		if (ret) {
+			dev_err(dev, "failed to re-parent cci clock\n");
+			goto out_restore_voltage;
+		}
 	}
 
 	/* set the original clock to target rate. */
@@ -437,6 +448,7 @@ static const struct mtk_ccifreq_platform_data mt6765_platform_data = {
 	.proc_max_volt = 1200000,
 	.sram_min_volt = 850000,
 	.sram_max_volt = 1200000,
+	.pll_hopping = true,
 };
 
 static const struct mtk_ccifreq_platform_data mt8183_platform_data = {
