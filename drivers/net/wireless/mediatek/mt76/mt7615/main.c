@@ -136,18 +136,6 @@ static inline int get_free_idx(u32 mask, u8 start, u8 end)
 	return ffs(~mask & GENMASK(end, start));
 }
 
-/*
- * The channel manager firmware has an AP BSS from CMD_BSS_ACTIVATE_CTRL and
- * CMD_SET_BSS_INFO, as the vendor driver sets it up: one that also comes
- * through BSS_INFO_UPDATE takes its power management down at the first
- * beacon.
- */
-static bool mt7615_ext_bss_info(struct mt7615_dev *dev,
-				struct ieee80211_vif *vif)
-{
-	return !mt7615_firmware_cnm(dev) || vif->type != NL80211_IFTYPE_AP;
-}
-
 static int get_omac_idx(enum nl80211_iftype type, u64 mask)
 {
 	int i;
@@ -227,9 +215,9 @@ static int mt7615_add_interface(struct ieee80211_hw *hw,
 
 	mvif->mt76.band_idx = ext_phy;
 	mvif->mt76.wmm_idx = vif->type != NL80211_IFTYPE_AP;
-	/* the channel manager firmware hands out the sets in BSS order */
+	/* the channel manager firmware only serves the sets it reports */
 	if (mt7615_firmware_cnm(dev))
-		mvif->mt76.wmm_idx = mvif->mt76.idx % 3;
+		mvif->mt76.wmm_idx = mvif->mt76.idx % dev->fw_wmm_sets;
 	mvif->mt76.wcid = &mvif->sta.wcid;
 	if (ext_phy)
 		mvif->mt76.wmm_idx += 2;
@@ -246,6 +234,7 @@ static int mt7615_add_interface(struct ieee80211_hw *hw,
 
 	INIT_LIST_HEAD(&mvif->sta.wcid.poll_list);
 	mvif->sta.wcid.idx = idx;
+	mvif->sta.vif = mvif;
 	mt76_wcid_init(&mvif->sta.wcid, mvif->mt76.band_idx);
 
 	mt7615_mac_wtbl_update(dev, idx,
@@ -277,8 +266,7 @@ static void mt7615_remove_interface(struct ieee80211_hw *hw,
 
 	mt7615_mutex_acquire(dev);
 
-	if (mt7615_ext_bss_info(dev, vif))
-		mt7615_mcu_add_bss_info(phy, vif, NULL, false);
+	mt7615_mcu_add_bss_info(phy, vif, NULL, false);
 	mt7615_mcu_sta_add(phy, vif, NULL, false);
 
 	mt76_testmode_reset(phy->mt76, true);
@@ -404,20 +392,29 @@ static int mt7615_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 
 	if (cmd == SET_KEY && !sta && !mvif->mt76.cipher) {
 		mvif->mt76.cipher = mt76_connac_mcu_get_cipher(key->cipher);
-		if (mt7615_ext_bss_info(dev, vif))
-			mt7615_mcu_add_bss_info(phy, vif, NULL, true);
+		mt7615_mcu_add_bss_info(phy, vif, NULL, true);
 	}
 
 	if (cmd == SET_KEY)
 		*wcid_keyidx = idx;
 	else {
-		if (idx == *wcid_keyidx)
-			*wcid_keyidx = -1;
+		if (idx != *wcid_keyidx)
+			goto out;
+
+		*wcid_keyidx = -1;
+		/*
+		 * The entry of the BSS stays, and would take the group frames
+		 * of the next one for wrongly protected.
+		 */
+		if (mt7615_firmware_cnm(dev))
+			err = mt7615_mcu_remove_key(dev, vif, sta, wcid, key);
 		goto out;
 	}
 
 	mt76_wcid_key_setup(&dev->mt76, wcid, key);
-	if (mt76_is_mmio(&dev->mt76))
+	if (mt7615_firmware_cnm(dev))
+		err = mt7615_mcu_set_key(dev, vif, sta, wcid, key);
+	else if (mt76_is_mmio(&dev->mt76))
 		err = mt7615_mac_wtbl_set_key(dev, wcid, key);
 	else
 		err = __mt7615_mac_wtbl_set_key(dev, wcid, key);
@@ -591,6 +588,9 @@ mt7615_update_mu_group(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	u8 i, band = mvif->mt76.band_idx;
 	u32 *mu;
 
+	if (!mt7615_host_phy_regs(dev))
+		return;
+
 	mu = (u32 *)info->mu_group.membership;
 	for (i = 0; i < WLAN_MEMBERSHIP_LEN / sizeof(*mu); i++) {
 		if (is_mt7663(&dev->mt76))
@@ -720,8 +720,7 @@ static void mt7615_bss_info_changed(struct ieee80211_hw *hw,
 	}
 
 	if (changed & BSS_CHANGED_BEACON_ENABLED && info->enable_beacon) {
-		if (mt7615_ext_bss_info(dev, vif))
-			mt7615_mcu_add_bss_info(phy, vif, NULL, true);
+		mt7615_mcu_add_bss_info(phy, vif, NULL, true);
 		mt7615_mcu_sta_add(phy, vif, NULL, true);
 
 		if (mt7615_firmware_offload(dev) && vif->p2p)
@@ -740,9 +739,6 @@ static void mt7615_bss_info_changed(struct ieee80211_hw *hw,
 		mt7615_mcu_set_protection(phy, vif, info->ht_operation_mode,
 					  info->use_cts_prot);
 
-	if (changed & BSS_CHANGED_PS)
-		mt76_connac_mcu_set_vif_ps(&dev->mt76, vif);
-
 	if ((changed & BSS_CHANGED_ARP_FILTER) &&
 	    mt7615_firmware_uni(dev)) {
 		struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
@@ -750,9 +746,6 @@ static void mt7615_bss_info_changed(struct ieee80211_hw *hw,
 		mt76_connac_mcu_update_arp_filter(&dev->mt76, &mvif->mt76,
 						  info);
 	}
-
-	if (changed & BSS_CHANGED_ASSOC)
-		mt7615_mac_set_beacon_filter(phy, vif, vif->cfg.assoc);
 
 	/* the channel manager follows the connection and its parameters */
 	if (mt7615_firmware_cnm(dev) && vif->type == NL80211_IFTYPE_STATION &&
@@ -762,6 +755,19 @@ static void mt7615_bss_info_changed(struct ieee80211_hw *hw,
 			  BSS_CHANGED_ERP_PREAMBLE | BSS_CHANGED_ERP_SLOT |
 			  BSS_CHANGED_BASIC_RATES)))))
 		mt7615_mcu_set_bss_conn(phy, vif);
+
+	/*
+	 * Power save, once the firmware knows the connection. The DTIM period
+	 * may only be known from the first beacon after the association on.
+	 */
+	if (changed & BSS_CHANGED_ASSOC)
+		mt7615_mac_set_beacon_filter(phy, vif, vif->cfg.assoc);
+	else if ((changed & BSS_CHANGED_BEACON_INFO) && vif->cfg.assoc &&
+		 mt7615_firmware_offload(dev))
+		mt7615_mcu_set_bss_pm(dev, vif, !phy->n_beacon_vif);
+
+	if (changed & BSS_CHANGED_PS)
+		mt76_connac_mcu_set_vif_ps(&dev->mt76, vif);
 
 	if (changed & BSS_CHANGED_MU_GROUPS)
 		 mt7615_update_mu_group(hw, vif, info);
@@ -972,13 +978,20 @@ mt7615_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 	switch (action) {
 	case IEEE80211_AMPDU_RX_START:
+		if (mt7615_firmware_cnm(dev)) {
+			ret = mt76_rx_aggr_start(&dev->mt76, &msta->wcid, tid,
+						 msta->rx_ba[tid].ssn,
+						 msta->rx_ba[tid].size);
+			break;
+		}
 		mt76_rx_aggr_start(&dev->mt76, &msta->wcid, tid, ssn,
 				   params->buf_size);
 		ret = mt7615_mcu_add_rx_ba(dev, params, true);
 		break;
 	case IEEE80211_AMPDU_RX_STOP:
 		mt76_rx_aggr_stop(&dev->mt76, &msta->wcid, tid);
-		ret = mt7615_mcu_add_rx_ba(dev, params, false);
+		if (!mt7615_firmware_cnm(dev))
+			ret = mt7615_mcu_add_rx_ba(dev, params, false);
 		break;
 	case IEEE80211_AMPDU_TX_OPERATIONAL:
 		mtxq->aggr = true;
@@ -1386,6 +1399,14 @@ static void mt7615_mgd_prepare_tx(struct ieee80211_hw *hw,
 	if (!mt7615_firmware_cnm(dev))
 		return;
 
+	/*
+	 * The firmware stays on the channel of a connection by itself. Asking
+	 * for it makes the connection absent instead, which parks the frame in
+	 * mac80211 until the station, and its key, are gone.
+	 */
+	if (vif->cfg.assoc)
+		return;
+
 	/* still held from the previous frame */
 	if (test_bit(MT76_STATE_ROC, &phy->mt76->state))
 		return;
@@ -1517,6 +1538,23 @@ static void mt7615_set_rekey_data(struct ieee80211_hw *hw,
 }
 #endif /* CONFIG_PM */
 
+static void
+mt7615_sta_statistics(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+		      struct ieee80211_sta *sta, struct station_info *sinfo)
+{
+	struct mt7615_sta *msta = (struct mt7615_sta *)sta->drv_priv;
+	struct rate_info *rate = &msta->wcid.rate;
+
+	/* the rates that mac80211 did not choose */
+	if (!mt7615_firmware_cnm(mt7615_hw_dev(hw)) ||
+	    (!rate->legacy && !(rate->flags & (RATE_INFO_FLAGS_MCS |
+					       RATE_INFO_FLAGS_VHT_MCS))))
+		return;
+
+	sinfo->txrate = *rate;
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
+}
+
 const struct ieee80211_ops mt7615_ops = {
 	.add_chanctx = ieee80211_emulate_add_chanctx,
 	.remove_chanctx = ieee80211_emulate_remove_chanctx,
@@ -1540,6 +1578,7 @@ const struct ieee80211_ops mt7615_ops = {
 	.set_rts_threshold = mt7615_set_rts_threshold,
 	.wake_tx_queue = mt76_wake_tx_queue,
 	.sta_rate_tbl_update = mt7615_sta_rate_tbl_update,
+	.sta_statistics = mt7615_sta_statistics,
 	.sw_scan_start = mt76_sw_scan,
 	.sw_scan_complete = mt76_sw_scan_complete,
 	.release_buffered_frames = mt76_release_buffered_frames,

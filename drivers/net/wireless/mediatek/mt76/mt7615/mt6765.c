@@ -16,10 +16,13 @@
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
+#include <linux/inetdevice.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/regulator/consumer.h>
 #include <linux/soc/mediatek/mtk-connsys.h>
 #include <linux/swiotlb.h>
@@ -38,6 +41,21 @@
 
 #define MT6765_VCN33_UV			3300000
 
+/* time for the network stack to take what woke the system up */
+#define MT6765_WAKE_MS			500
+
+/* the interrupt line is off until the tasklet has served it */
+#define MT6765_IRQ_MASKED		0
+#define MT6765_IRQ_WAKEUP		1	/* only wakes the system up */
+
+/*
+ * A scratch register of the WFDMA. It reads its reset value once the radio
+ * slept deep enough for the engine to lose its state.
+ */
+#define MT6765_HIF_SCRATCH		MT_HIF(0x0a8)
+#define MT6765_HIF_SCRATCH_RESET	0x0f
+#define MT6765_HIF_SCRATCH_MAGIC	0x13
+
 struct mt6765_wmac {
 	struct mt7615_dev *dev;
 	struct device *pdev;
@@ -45,6 +63,9 @@ struct mt6765_wmac {
 	struct regulator *vcn33;
 	struct notifier_block reset_nb;
 	int irq;
+	unsigned long irq_flags;	/* MT6765_IRQ_* */
+	u32 rfcr;			/* RX filter to restore at resume */
+	bool irq_wake;
 
 	/*
 	 * The CONNSYS power reference and the PA supply. The core blocks
@@ -75,6 +96,7 @@ struct mt6765_wmac {
 	/* capabilities reported by the firmware */
 	bool fw_single_sku;	/* takes the cfg80211 channels and limits */
 	bool fw_has_5ghz;
+	bool fw_ldpc;
 	u8 fw_nss;
 	u8 fw_macaddr[ETH_ALEN];
 
@@ -381,7 +403,32 @@ static int mt6765_set_rate_txpower(struct mt7615_phy *phy)
 	return mt6765_set_power_limits(wmac);
 }
 
+/*
+ * The firmware gave the WMAC back. If the radio went to deep sleep, the
+ * WFDMA starts over at the first descriptor of its TX rings. Nothing was in
+ * flight there: the firmware only gets the WMAC once the rings are empty.
+ */
+static void mt6765_awake(struct mt7615_dev *dev)
+{
+	const struct mt76_bus_ops *bus = dev->bus_ops;
+	int i;
+
+	if (bus->rr(&dev->mt76, MT6765_HIF_SCRATCH) != MT6765_HIF_SCRATCH_RESET)
+		return;
+
+	/* this also takes over the index of the engine */
+	for (i = 0; i < __MT_TXQ_MAX; i++)
+		mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[i], true);
+
+	for (i = 0; i < __MT_MCUQ_MAX; i++)
+		mt76_queue_tx_cleanup(dev, dev->mt76.q_mcu[i], true);
+
+	bus->wr(&dev->mt76, MT6765_HIF_SCRATCH, MT6765_HIF_SCRATCH_MAGIC);
+	dev->pm.stats.lp_wake++;
+}
+
 static const struct mt7615_soc_ops mt6765_soc_ops = {
+	.awake = mt6765_awake,
 	.emi_write = mt6765_emi_write,
 	.mcu_timeout = mt6765_mcu_timeout,
 	.set_channel_domain = mt6765_set_channel_domain,
@@ -412,16 +459,49 @@ static int mt6765_mcu_set_nvram(struct mt6765_wmac *wmac)
 				 wmac->nvram, sizeof(wmac->nvram), false);
 }
 
-static void mt6765_parse_phy_cap(struct mt6765_wmac *wmac, const u8 *data,
+static void mt6765_parse_phy_cap(struct mt6765_wmac *wmac, const void *data,
 				 int len)
 {
-	/* CAP_PHY_CAP: ht, vht, 5g, max bw, nss, dbdc, ... */
-	if (len < 5)
+	const struct {
+		u8 ht;
+		u8 vht;
+		u8 has_5ghz;
+		u8 max_bw;
+		u8 nss;
+		u8 dbdc;
+		u8 tx_ldpc;
+		u8 rx_ldpc;
+		u8 tx_stbc;
+		u8 rx_stbc;
+	} *cap = data;
+
+	if (len < sizeof(*cap))
 		return;
 
-	wmac->fw_has_5ghz = data[2];
-	if (data[4])
-		wmac->fw_nss = data[4];
+	wmac->fw_has_5ghz = cap->has_5ghz;
+	wmac->fw_ldpc = cap->tx_ldpc && cap->rx_ldpc;
+	if (cap->nss)
+		wmac->fw_nss = cap->nss;
+}
+
+static void mt6765_parse_mac_cap(struct mt6765_wmac *wmac, const void *data,
+				 int len)
+{
+	const struct {
+		u8 hw_bss;
+		u8 wmm_sets;
+		u8 wtbl_entries;
+		u8 sw_bss;
+	} *cap = data;
+
+	if (len < sizeof(*cap))
+		return;
+
+	dev_dbg(wmac->dev->mt76.dev, "%u BSS, %u WMM sets, %u stations\n",
+		cap->hw_bss, cap->wmm_sets, cap->wtbl_entries);
+
+	if (cap->wmm_sets)
+		wmac->dev->fw_wmm_sets = min(cap->wmm_sets, MT7615_MAX_WMM_SETS);
 }
 
 static int mt6765_mcu_get_nic_capability(struct mt6765_wmac *wmac)
@@ -433,6 +513,8 @@ static int mt6765_mcu_get_nic_capability(struct mt6765_wmac *wmac)
 	} __packed *hdr;
 	struct sk_buff *skb;
 	int ret, i;
+
+	dev->fw_wmm_sets = 1;
 
 	ret = mt76_mcu_send_and_get_msg(&dev->mt76, MCU_CE_QUERY(GET_NIC_CAPAB),
 					NULL, 0, true, &skb);
@@ -472,6 +554,9 @@ static int mt6765_mcu_get_nic_capability(struct mt6765_wmac *wmac)
 		case MT_NIC_CAP_PHY:
 			mt6765_parse_phy_cap(wmac, skb->data, len);
 			break;
+		case MT_NIC_CAP_MAC:
+			mt6765_parse_mac_cap(wmac, skb->data, len);
+			break;
 		case MT_NIC_CAP_SINGLE_SKU:
 			wmac->fw_single_sku = true;
 			break;
@@ -498,9 +583,57 @@ static void mt6765_napi_enable(struct mt7615_dev *dev)
 	tasklet_enable(&dev->mt76.irq_tasklet);
 }
 
+/*
+ * While the firmware owns the WMAC, its interrupt mask is out of reach: mask
+ * the line instead, until the WMAC is back and the tasklet served it.
+ */
+static irqreturn_t mt6765_irq_handler(int irq, void *data)
+{
+	struct mt6765_wmac *wmac = data;
+
+	disable_irq_nosync(irq);
+	set_bit(MT6765_IRQ_MASKED, &wmac->irq_flags);
+	tasklet_schedule(&wmac->dev->mt76.irq_tasklet);
+
+	return IRQ_HANDLED;
+}
+
+static void mt6765_irq_tasklet(struct tasklet_struct *t)
+{
+	struct mt7615_dev *dev = from_tasklet(dev, t, mt76.irq_tasklet);
+	struct mt6765_wmac *wmac = mt6765_wmac(dev);
+
+	/* mac80211 takes no frames before it resumes the device */
+	if (test_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags)) {
+		pm_wakeup_hard_event(wmac->pdev);
+		return;
+	}
+
+	/* the polls that end the wake-up schedule the tasklet again */
+	if (!mt76_connac_pm_ref(&dev->mphy, &dev->pm)) {
+		queue_work(dev->mt76.wq, &dev->pm.wake_work);
+		return;
+	}
+
+	mt7615_mmio_irq_poll(dev);
+	mt76_connac_pm_unref(&dev->mphy, &dev->pm);
+
+	if (test_and_clear_bit(MT6765_IRQ_MASKED, &wmac->irq_flags))
+		enable_irq(wmac->irq);
+}
+
+/* Give the WMAC to the firmware whenever it is idle, or keep it */
+static void mt6765_pm_enable(struct mt7615_dev *dev, bool enable)
+{
+	mt7615_mutex_acquire(dev);
+	dev->pm.enable = enable && dev->pm.enable_user;
+	mt7615_mutex_release(dev);
+}
+
 /* the interrupt line is off already */
 static void mt6765_napi_disable(struct mt7615_dev *dev)
 {
+	struct mt6765_wmac *wmac = mt6765_wmac(dev);
 	int i;
 
 	mt76_for_each_q_rx(&dev->mt76, i)
@@ -514,6 +647,10 @@ static void mt6765_napi_disable(struct mt7615_dev *dev)
 	 */
 	tasklet_kill(&dev->mt76.irq_tasklet);
 	tasklet_disable(&dev->mt76.irq_tasklet);
+
+	/* it left the line masked if the firmware owned the WMAC */
+	if (test_and_clear_bit(MT6765_IRQ_MASKED, &wmac->irq_flags))
+		enable_irq(wmac->irq);
 }
 
 static int mt6765_power_up(struct mt6765_wmac *wmac)
@@ -607,6 +744,7 @@ static int mt6765_hw_up(struct mt6765_wmac *wmac)
 
 	clear_bit(MT76_STATE_POWER_OFF, &dev->mphy.state);
 	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
+	clear_bit(MT76_STATE_PM, &dev->mphy.state);
 
 	ret = mt6765_drv_own(dev);
 	if (ret)
@@ -631,6 +769,8 @@ static int mt6765_hw_up(struct mt6765_wmac *wmac)
 			goto err_dma;
 		mt6765_napi_enable(dev);
 	}
+
+	mt76_wr(dev, MT6765_HIF_SCRATCH, MT6765_HIF_SCRATCH_MAGIC);
 
 	set_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
 	enable_irq(wmac->irq);
@@ -698,13 +838,17 @@ static void mt6765_hw_down(struct mt6765_wmac *wmac)
 		 * them finish, then keep everyone off the registers. The next
 		 * power-up gives the buffers back.
 		 */
-		mt6765_dma_halt(dev);
-		/*
-		 * The power-off engages the bus protection of CONNSYS: keep
-		 * the WFDMA accepting read data, so that a read still in
-		 * flight cannot block it. The power-off resets the bit.
-		 */
-		mt76_set(dev, MT_PDMA_SLP_PROT, MT_PDMA_AXI_RREADY_FORCE_HIGH);
+		if (!test_bit(MT76_STATE_POWER_OFF, &dev->mphy.state)) {
+			mt6765_dma_halt(dev);
+			/*
+			 * The power-off engages the bus protection of
+			 * CONNSYS: keep the WFDMA accepting read data, so
+			 * that a read still in flight cannot block it. The
+			 * power-off resets the bit.
+			 */
+			mt76_set(dev, MT_PDMA_SLP_PROT,
+				 MT_PDMA_AXI_RREADY_FORCE_HIGH);
+		}
 		mutex_lock(&dev->mt76.mutex);
 		mutex_lock(&dev->mt76.mcu.mutex);
 		set_bit(MT76_STATE_POWER_OFF, &dev->mphy.state);
@@ -747,6 +891,8 @@ static int mt6765_start(struct ieee80211_hw *hw)
 	mutex_unlock(&wmac->lock);
 	mt6765_awake_put(wmac, awake);
 
+	mt6765_pm_enable(dev, true);
+
 	return 0;
 
 err_unlock:
@@ -766,6 +912,7 @@ static void mt6765_stop(struct ieee80211_hw *hw, bool suspend)
 
 	awake = mt6765_awake_get(wmac);
 
+	mt6765_pm_enable(dev, false);
 	wmac->mac80211_stop(hw, suspend);
 
 	cancel_work_sync(&dev->reset_work);
@@ -779,6 +926,304 @@ static void mt6765_stop(struct ieee80211_hw *hw, bool suspend)
 	mt6765_awake_put(wmac, awake);
 	mt6765_power_down(wmac);
 }
+
+#ifdef CONFIG_PM
+/*
+ * System suspend with the station associated: the firmware keeps the
+ * association, answers ARP requests and wakes the system up for the frames
+ * the packet filter lets through.
+ */
+#define MT6765_FILTER_DIRECTED		BIT(0)
+#define MT6765_FILTER_MULTICAST		BIT(1)	/* the listed groups */
+#define MT6765_FILTER_ALL_MULTICAST	BIT(2)
+#define MT6765_FILTER_BROADCAST		BIT(3)
+
+#define MT6765_MAX_MCAST		32
+#define MT6765_MAX_IPV4			4
+
+struct mt6765_suspend_vif {
+	struct ieee80211_vif *sta;
+	bool other;
+};
+
+static void mt6765_suspend_vif_iter(void *data, u8 *mac,
+				    struct ieee80211_vif *vif)
+{
+	struct mt6765_suspend_vif *ctx = data;
+
+	if (vif->type == NL80211_IFTYPE_P2P_DEVICE)
+		return;
+
+	if (vif->type == NL80211_IFTYPE_STATION && !vif->p2p &&
+	    vif->cfg.assoc && !ctx->sta)
+		ctx->sta = vif;
+	else
+		ctx->other = true;
+}
+
+static int mt6765_set_rx_filter(struct mt7615_dev *dev, u32 filter)
+{
+	struct {
+		__le32 filter;
+		u8 rsv[64];
+	} __packed req = {
+		.filter = cpu_to_le32(filter),
+	};
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_RX_FILTER), &req,
+				 sizeof(req), false);
+}
+
+/* The groups IPv6 needs to keep its addresses and to be found */
+static int mt6765_set_suspend_mcast(struct mt7615_dev *dev,
+				    struct ieee80211_vif *vif)
+{
+	struct mt76_vif_link *mvif = (struct mt76_vif_link *)vif->drv_priv;
+	static const u8 solicited[] = { 0x33, 0x33, 0xff };
+	static const u8 all_nodes[ETH_ALEN] = { 0x33, 0x33, 0, 0, 0, 1 };
+	struct net_device *ndev = ieee80211_vif_to_wdev(vif)->netdev;
+	struct {
+		__le32 count;
+		u8 bss_idx;
+		u8 rsv[3];
+		u8 addr[MT6765_MAX_MCAST][ETH_ALEN];
+	} __packed *req;
+	struct netdev_hw_addr *ha;
+	int ret, n = 0;
+
+	req = kzalloc(sizeof(*req), GFP_KERNEL);
+	if (!req)
+		return -ENOMEM;
+
+	netif_addr_lock_bh(ndev);
+	netdev_for_each_mc_addr(ha, ndev) {
+		if (memcmp(ha->addr, solicited, sizeof(solicited)) &&
+		    !ether_addr_equal(ha->addr, all_nodes))
+			continue;
+		if (n == MT6765_MAX_MCAST)
+			break;
+		ether_addr_copy(req->addr[n++], ha->addr);
+	}
+	netif_addr_unlock_bh(ndev);
+
+	req->count = cpu_to_le32(n);
+	req->bss_idx = mvif->idx;
+	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_MCAST_ADDR), req,
+				sizeof(*req), false);
+	kfree(req);
+
+	return ret;
+}
+
+/* The IPv4 addresses the firmware answers ARP requests for, or none */
+static int mt6765_set_arp_offload(struct mt7615_dev *dev,
+				  struct ieee80211_vif *vif, bool enable)
+{
+	struct mt76_vif_link *mvif = (struct mt76_vif_link *)vif->drv_priv;
+	struct net_device *ndev = ieee80211_vif_to_wdev(vif)->netdev;
+	struct {
+		u8 bss_idx;
+		u8 count;
+		u8 version;
+		u8 rsv;
+		struct {
+			__be32 addr;
+			__be32 mask;
+		} __packed ip[MT6765_MAX_IPV4];
+	} __packed req = {
+		.bss_idx = mvif->idx,
+		.version = 1,
+	};
+	const struct in_ifaddr *ifa;
+	struct in_device *in_dev;
+
+	rcu_read_lock();
+	in_dev = enable ? __in_dev_get_rcu(ndev) : NULL;
+	if (in_dev) {
+		in_dev_for_each_ifa_rcu(ifa, in_dev) {
+			if (req.count == MT6765_MAX_IPV4)
+				break;
+			req.ip[req.count].addr = ifa->ifa_local;
+			req.ip[req.count].mask = ifa->ifa_mask;
+			req.count++;
+		}
+	}
+	rcu_read_unlock();
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_IP_ADDRESS), &req,
+				 struct_size_t(typeof(req), ip, 0) +
+				 max_t(int, req.count, 1) * sizeof(req.ip[0]),
+				 false);
+}
+
+/* The firmware carries this command out without an answer */
+static int mt6765_set_suspend_mode(struct mt7615_dev *dev,
+				   struct ieee80211_vif *vif, bool suspend)
+{
+	struct mt76_vif_link *mvif = (struct mt76_vif_link *)vif->drv_priv;
+	struct {
+		u8 bss_idx;
+		u8 suspend;
+		u8 mdtim;	/* listen to every n-th DTIM beacon */
+		u8 wow;
+		u8 rsv[64];
+	} __packed req = {
+		.bss_idx = mvif->idx,
+		.suspend = suspend,
+		.mdtim = 1,
+	};
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_SUSPEND_MODE),
+				 &req, sizeof(req), false);
+}
+
+/* Wait until the DMA has handed every queued command to the firmware */
+static int mt6765_mcu_flush(struct mt7615_dev *dev)
+{
+	struct mt76_queue *q = dev->mt76.q_mcu[MT_MCUQ_WM];
+	u32 idx;
+
+	return readl_poll_timeout(&q->regs->dma_idx, idx,
+				  idx == READ_ONCE(q->head), 20, 100000);
+}
+
+static void mt6765_leave_suspend(struct mt7615_dev *dev,
+				 struct ieee80211_vif *vif)
+{
+	struct mt6765_wmac *wmac = mt6765_wmac(dev);
+
+	mt6765_set_suspend_mode(dev, vif, false);
+	mt6765_set_arp_offload(dev, vif, false);
+	mt6765_set_rx_filter(dev, MT6765_FILTER_DIRECTED |
+				  MT6765_FILTER_ALL_MULTICAST |
+				  MT6765_FILTER_BROADCAST);
+	mt76_wr(dev, MT_WF_RFCR(0), wmac->rfcr);
+}
+
+static int mt6765_suspend(struct ieee80211_hw *hw,
+			  struct cfg80211_wowlan *wowlan)
+{
+	struct mt7615_dev *dev = mt7615_hw_dev(hw);
+	struct mt6765_wmac *wmac = mt6765_wmac(dev);
+	struct mt76_phy *mphy = &dev->mphy;
+	struct mt6765_suspend_vif ctx = {};
+	int ret;
+
+	/* without an association to keep, mac80211 stops the device */
+	ieee80211_iterate_active_interfaces_mtx(hw, IEEE80211_IFACE_ITER_NORMAL,
+						mt6765_suspend_vif_iter, &ctx);
+	if (!ctx.sta || ctx.other || !dev->pm.enable)
+		return 1;
+
+	/* no periodic work until the device resumes */
+	clear_bit(MT76_STATE_RUNNING, &mphy->state);
+	cancel_delayed_work_sync(&dev->phy.scan_work);
+	cancel_delayed_work_sync(&mphy->mac_work);
+
+	mt7615_mutex_acquire(dev);
+	wmac->rfcr = mt76_rr(dev, MT_WF_RFCR(0));
+	ret = mt6765_set_suspend_mcast(dev, ctx.sta);
+	/*
+	 * Broadcasts have to stay: without them, the firmware does not wake
+	 * the system for directed frames either, nor does it answer ARP.
+	 */
+	if (!ret)
+		ret = mt6765_set_rx_filter(dev, MT6765_FILTER_DIRECTED |
+						MT6765_FILTER_MULTICAST |
+						MT6765_FILTER_BROADCAST);
+	if (!ret)
+		ret = mt6765_set_arp_offload(dev, ctx.sta, true);
+	if (!ret)
+		ret = mt6765_set_suspend_mode(dev, ctx.sta, true);
+	if (!ret)
+		ret = mt6765_mcu_flush(dev);
+	mt7615_mutex_release(dev);
+	if (ret)
+		goto err;
+
+	/* the firmware only takes the WMAC once its last frames went out */
+	if (!wait_event_timeout(dev->mt76.tx_wait, !dev->mt76.token_count,
+				HZ / 5)) {
+		ret = -EBUSY;
+		goto err;
+	}
+
+	cancel_delayed_work_sync(&dev->pm.ps_work);
+	cancel_work_sync(&dev->pm.wake_work);
+	dev->pm.suspended = true;
+	set_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags);
+	ret = dev->mcu_ops->set_fw_ctrl(dev);
+	if (!ret && !test_bit(MT76_STATE_PM, &mphy->state))
+		ret = -EBUSY;
+	if (ret) {
+		clear_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags);
+		dev->pm.suspended = false;
+		tasklet_schedule(&dev->mt76.irq_tasklet);
+		goto err;
+	}
+
+	wmac->irq_wake = !enable_irq_wake(wmac->irq);
+
+	return 0;
+
+err:
+	set_bit(MT76_STATE_RUNNING, &mphy->state);
+	mt7615_mutex_acquire(dev);
+	mt6765_leave_suspend(dev, ctx.sta);
+	mt7615_mutex_release(dev);
+
+	return ret;
+}
+
+static int mt6765_resume(struct ieee80211_hw *hw)
+{
+	struct mt7615_dev *dev = mt7615_hw_dev(hw);
+	struct mt6765_wmac *wmac = mt6765_wmac(dev);
+	struct mt6765_suspend_vif ctx = {};
+
+	if (wmac->irq_wake)
+		disable_irq_wake(wmac->irq);
+	wmac->irq_wake = false;
+
+	if (test_bit(MT6765_IRQ_MASKED, &wmac->irq_flags))
+		pm_wakeup_event(wmac->pdev, MT6765_WAKE_MS);
+
+	clear_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags);
+	dev->pm.suspended = false;
+	set_bit(MT76_STATE_RUNNING, &dev->mphy.state);
+
+	ieee80211_iterate_active_interfaces_mtx(hw,
+						IEEE80211_IFACE_ITER_RESUME_ALL,
+						mt6765_suspend_vif_iter, &ctx);
+
+	mt7615_mutex_acquire(dev);
+	if (ctx.sta)
+		mt6765_leave_suspend(dev, ctx.sta);
+	mt7615_mutex_release(dev);
+
+	return 0;
+}
+
+static const struct wiphy_wowlan_support mt6765_wowlan = {
+	.flags = WIPHY_WOWLAN_ANY,
+};
+
+/* Stay associated in system suspend unless userspace sets something else */
+static int mt6765_wowlan_init(struct wiphy *wiphy)
+{
+	struct cfg80211_wowlan *config;
+
+	config = kzalloc(sizeof(*config), GFP_KERNEL);
+	if (!config)
+		return -ENOMEM;
+
+	config->any = true;
+	wiphy->wowlan = &mt6765_wowlan;
+	wiphy->wowlan_config = config;	/* cfg80211 frees it */
+
+	return 0;
+}
+#endif /* CONFIG_PM */
 
 /*
  * mac80211 adds its interfaces and stations again when it restarts the
@@ -831,6 +1276,26 @@ static void mt6765_reset_work(struct work_struct *work)
 	}
 }
 
+/*
+ * CONNSYS goes down. If its firmware owns the WMAC, it won't give it back:
+ * the registers stay out of reach until the next power-up, and those who
+ * wait for them go on to fail.
+ */
+static void mt6765_pm_reset(struct mt7615_dev *dev)
+{
+	dev->pm.enable = false;
+	cancel_delayed_work_sync(&dev->pm.ps_work);
+	cancel_work_sync(&dev->pm.wake_work);
+
+	mutex_lock(&dev->pm.mutex);
+	if (test_bit(MT76_STATE_PM, &dev->mphy.state)) {
+		set_bit(MT76_STATE_POWER_OFF, &dev->mphy.state);
+		clear_bit(MT76_STATE_PM, &dev->mphy.state);
+	}
+	mutex_unlock(&dev->pm.mutex);
+	wake_up(&dev->pm.wait);
+}
+
 static int mt6765_reset_event(struct notifier_block *nb, unsigned long event,
 			      void *data)
 {
@@ -847,6 +1312,8 @@ static int mt6765_reset_event(struct notifier_block *nb, unsigned long event,
 		 */
 		set_bit(MT76_MCU_RESET, &dev->mphy.state);
 		wake_up(&dev->mt76.mcu.wait);
+
+		mt6765_pm_reset(dev);
 
 		mutex_lock(&wmac->lock);
 		wmac->in_reset = true;
@@ -905,6 +1372,8 @@ static void mt6765_set_caps(struct mt6765_wmac *wmac)
 
 	mphy->cap.has_2ghz = true;
 	mphy->cap.has_5ghz = has_5ghz;
+	/* advertised without a decoder, an AP finds no HT rate that works */
+	mphy->cap.no_ldpc = !wmac->fw_ldpc;
 
 	dev->chainmask = BIT(clamp_t(u8, wmac->fw_nss, 1, 2)) - 1;
 	mphy->antenna_mask = dev->chainmask;
@@ -953,6 +1422,10 @@ static void mt6765_register_work(struct work_struct *work)
 
 	mt6765_select_macaddr(wmac);
 	mt6765_set_caps(wmac);
+#ifdef CONFIG_PM
+	if (mt6765_wowlan_init(dev->mphy.hw->wiphy))
+		dev_warn(wmac->pdev, "no wake-up from system suspend\n");
+#endif
 
 	mutex_unlock(&wmac->lock);
 	mt6765_awake_put(wmac, awake);
@@ -1143,6 +1616,11 @@ static int mt6765_wmac_probe(struct platform_device *pdev)
 	/* mt76 sets it only at registration, which comes later here */
 	platform_set_drvdata(pdev, &dev->mt76);
 
+	/* the firmware wakes the system up for the frames it lets through */
+	ret = devm_device_init_wakeup(&pdev->dev);
+	if (ret)
+		goto err_free;
+
 	wmac->dev = dev;
 	dev->soc_ops = &mt6765_soc_ops;
 	dev->soc_priv = wmac;
@@ -1156,9 +1634,9 @@ static int mt6765_wmac_probe(struct platform_device *pdev)
 	dev->ops->start = mt6765_start;
 	dev->ops->stop = mt6765_stop;
 #ifdef CONFIG_PM
-	/* wake-on-WLAN and the rekey offload need unified commands */
-	dev->ops->suspend = NULL;
-	dev->ops->resume = NULL;
+	dev->ops->suspend = mt6765_suspend;
+	dev->ops->resume = mt6765_resume;
+	/* the common rekey offload needs unified commands */
 	dev->ops->set_rekey_data = NULL;
 #endif
 
@@ -1170,11 +1648,14 @@ static int mt6765_wmac_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_free;
 
-	ret = mt7615_mmio_request_irq(dev, wmac->irq, IRQF_NO_AUTOEN);
+	tasklet_setup(&dev->mt76.irq_tasklet, mt6765_irq_tasklet);
+	ret = devm_request_irq(&pdev->dev, wmac->irq, mt6765_irq_handler,
+			       IRQF_NO_AUTOEN, dev_name(&pdev->dev), wmac);
 	if (ret)
 		goto err_free;
 
 	mt7615_init_device(dev);
+	dev->pm.enable_user = true;
 	INIT_WORK(&dev->reset_work, mt7615_mac_reset_work);
 	INIT_WORK(&dev->mcu_work, mt6765_register_work);
 

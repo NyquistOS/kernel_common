@@ -190,6 +190,11 @@ mt7615_check_offload_capability(struct mt7615_dev *dev)
 	struct ieee80211_hw *hw = mt76_hw(dev);
 	struct wiphy *wiphy = hw->wiphy;
 
+	if (mt7615_firmware_cnm(dev)) {
+		ieee80211_hw_set(hw, HAS_RATE_CONTROL);
+		ieee80211_hw_set(hw, TX_AMPDU_SETUP_IN_HW);
+	}
+
 	if (mt7615_firmware_offload(dev)) {
 		ieee80211_hw_set(hw, SUPPORTS_PS);
 		ieee80211_hw_set(hw, SUPPORTS_DYNAMIC_PS);
@@ -340,7 +345,7 @@ void mt7615_init_hw_config(struct mt7615_dev *dev)
 	if (!is_mt6765(&dev->mt76))
 		mt7615_mcu_set_eeprom(dev);
 	mt7615_mac_init(dev);
-	if (!is_mt6765(&dev->mt76))
+	if (mt7615_host_phy_regs(dev))
 		mt7615_phy_init(dev);
 	mt76_connac_mcu_del_wtbl_all(&dev->mt76);
 }
@@ -425,7 +430,7 @@ mt7615_init_wiphy(struct ieee80211_hw *hw)
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_SET_SCAN_DWELL);
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_VHT_IBSS);
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_CAN_REPLACE_PTK0);
-	if (!is_mt7622(&phy->dev->mt76))
+	if (!is_mt7622(&phy->dev->mt76) && mt7615_host_phy_regs(phy->dev))
 		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_MU_MIMO_AIR_SNIFFER);
 
 	ieee80211_hw_set(hw, SINGLE_SCAN_ON_ALL_BANDS);

@@ -146,6 +146,12 @@ struct mt7615_sta {
 	u8 n_rates;
 
 	u8 rate_probe;
+
+	/* the block ack sessions that the channel manager firmware set up */
+	struct {
+		u16 ssn;
+		u16 size;
+	} rx_ba[IEEE80211_NUM_TIDS];
 };
 
 struct mt7615_vif {
@@ -260,6 +266,11 @@ struct mt7615_soc_ops {
 	/* hand the firmware the regulatory domain and the power limits */
 	int (*set_channel_domain)(struct mt7615_phy *phy);
 	int (*set_rate_txpower)(struct mt7615_phy *phy);
+	/*
+	 * The firmware gave the WMAC back to the host. Called with the PM
+	 * state still set: nobody else uses the registers yet.
+	 */
+	void (*awake)(struct mt7615_dev *dev);
 };
 
 struct mt7615_dev {
@@ -302,6 +313,7 @@ struct mt7615_dev {
 	bool dbdc_support;
 
 	u8 fw_ver;
+	u8 fw_wmm_sets;
 
 	struct work_struct rate_work;
 	struct list_head wrd_head;
@@ -400,6 +412,7 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 		      int irq, const u32 *map);
 struct mt7615_dev *mt7615_mmio_alloc(struct device *pdev,
 				     void __iomem *mem_base, const u32 *map);
+void mt7615_mmio_irq_poll(struct mt7615_dev *dev);
 int mt7615_mmio_request_irq(struct mt7615_dev *dev, int irq,
 			    unsigned long flags);
 u32 mt7615_reg_map(struct mt7615_dev *dev, u32 addr);
@@ -463,6 +476,16 @@ static inline bool mt7615_firmware_cnm(struct mt7615_dev *dev)
 static inline bool mt7615_firmware_uni(struct mt7615_dev *dev)
 {
 	return mt7615_firmware_offload(dev) && !is_mt6765(&dev->mt76);
+}
+
+/*
+ * The baseband registers the driver uses to tune the sensitivity and read
+ * the noise floor are laid out differently on the MT6765, where the firmware
+ * does this on its own.
+ */
+static inline bool mt7615_host_phy_regs(struct mt7615_dev *dev)
+{
+	return !is_mt6765(&dev->mt76);
 }
 
 static inline u16 mt7615_wtbl_size(struct mt7615_dev *dev)
@@ -586,6 +609,12 @@ enum {
 	MT7615_ROC_REQ_GO_START_BSS,
 };
 
+int mt7615_mcu_set_key(struct mt7615_dev *dev, struct ieee80211_vif *vif,
+		       struct ieee80211_sta *sta, struct mt76_wcid *wcid,
+		       struct ieee80211_key_conf *key);
+int mt7615_mcu_remove_key(struct mt7615_dev *dev, struct ieee80211_vif *vif,
+			  struct ieee80211_sta *sta, struct mt76_wcid *wcid,
+			  struct ieee80211_key_conf *key);
 int mt7615_mcu_set_bss_conn(struct mt7615_phy *phy, struct ieee80211_vif *vif);
 int mt7615_mcu_set_bss_activate(struct mt7615_dev *dev,
 				struct ieee80211_vif *vif, bool enable);

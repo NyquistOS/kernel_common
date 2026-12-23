@@ -309,16 +309,23 @@ static int mt7615_mcu_lp_drv_pmctrl(struct mt7615_dev *dev)
 		else
 			mt76_wr(dev, MT_PCIE_DOORBELL_PUSH,
 				MT_CFG_LPCR_HOST_DRV_OWN);
-		if (mt76_poll_msec(dev, MT_CONN_HIF_ON_LPCTL,
-				   MT_CFG_LPCR_HOST_FW_OWN, 0, 50))
+		/* it takes about a millisecond, and packets wait for it */
+		if (mt76_poll_msec_tick(dev, MT_CONN_HIF_ON_LPCTL,
+					MT_CFG_LPCR_HOST_FW_OWN, 0, 50,
+					is_mt6765(&dev->mt76) ? 1 : 10))
 			break;
 	}
 
 	if (i == MT7615_DRV_OWN_RETRY_COUNT) {
 		dev_err(dev->mt76.dev, "driver own failed\n");
+		if (dev->soc_ops && dev->soc_ops->mcu_timeout)
+			dev->soc_ops->mcu_timeout(dev);
 		err = -EIO;
 		goto out;
 	}
+
+	if (dev->soc_ops && dev->soc_ops->awake)
+		dev->soc_ops->awake(dev);
 	clear_bit(MT76_STATE_PM, &mphy->state);
 
 	pm->stats.last_wake_event = jiffies;
@@ -583,6 +590,73 @@ mt7615_mcu_bss_event(struct mt7615_dev *dev, struct sk_buff *skb)
 		ieee80211_wake_queues(mphy->hw);
 }
 
+/*
+ * The channel manager firmware answers the ADDBA requests and the DELBAs. What
+ * is left for the host is to put the frames of the session in order.
+ */
+static void
+mt7615_mcu_rx_ba_event(struct mt7615_dev *dev, struct sk_buff *skb, bool start)
+{
+	struct ieee80211_sta *sta;
+	struct ieee80211_vif *vif;
+	struct mt7615_sta *msta;
+	struct mt76_wcid *wcid;
+	struct {
+		u8 sta_idx;
+		union {
+			struct {
+				u8 dialog_token;
+				__le16 capab;
+				__le16 timeout;
+				__le16 ssn;
+			} __packed addba;
+			struct {
+				u8 tid;
+				u8 rsv[2];
+			} __packed delba;
+		};
+	} __packed *event;
+	u16 capab;
+	u8 tid;
+
+	if (!skb_pull(skb, sizeof(struct mt7615_mcu_rxd)) ||
+	    !pskb_may_pull(skb, start ? sizeof(*event) :
+				offsetofend(typeof(*event), delba)))
+		return;
+
+	event = (void *)skb->data;
+	if (start) {
+		capab = le16_to_cpu(event->addba.capab);
+		tid = FIELD_GET(IEEE80211_ADDBA_PARAM_TID_MASK, capab);
+	} else {
+		tid = event->delba.tid;
+	}
+	if (tid >= IEEE80211_FIRST_TSPEC_TSID)
+		return;
+
+	rcu_read_lock();
+	wcid = mt76_wcid_ptr(dev, event->sta_idx);
+	sta = wcid_to_sta(wcid);
+	if (!sta)
+		goto out;
+
+	msta = (struct mt7615_sta *)sta->drv_priv;
+	vif = container_of((void *)msta->vif, struct ieee80211_vif, drv_priv);
+	if (start) {
+		msta->rx_ba[tid].ssn =
+			IEEE80211_SEQ_TO_SN(le16_to_cpu(event->addba.ssn));
+		msta->rx_ba[tid].size =
+			clamp(FIELD_GET(IEEE80211_ADDBA_PARAM_BUF_SIZE_MASK,
+					capab),
+			      1, IEEE80211_MAX_AMPDU_BUF_HT);
+		ieee80211_start_rx_ba_session_offl(vif, sta->addr, tid);
+	} else {
+		ieee80211_stop_rx_ba_session_offl(vif, sta->addr, tid);
+	}
+out:
+	rcu_read_unlock();
+}
+
 static void
 mt7615_mcu_rx_unsolicited_event(struct mt7615_dev *dev, struct sk_buff *skb)
 {
@@ -604,6 +678,12 @@ mt7615_mcu_rx_unsolicited_event(struct mt7615_dev *dev, struct sk_buff *skb)
 		return;
 	case MCU_EVENT_BSS_ABSENCE:
 		mt7615_mcu_bss_event(dev, skb);
+		break;
+	case MCU_EVENT_RX_ADDBA:
+	case MCU_EVENT_RX_DELBA:
+		if (mt7615_firmware_cnm(dev))
+			mt7615_mcu_rx_ba_event(dev, skb, rxd->eid ==
+					       MCU_EVENT_RX_ADDBA);
 		break;
 	case MCU_EVENT_COREDUMP:
 		mt76_connac_mcu_coredump_event(&dev->mt76, skb,
@@ -800,6 +880,15 @@ mt7615_mcu_add_bss(struct mt7615_phy *phy, struct ieee80211_vif *vif,
 	struct mt7615_dev *dev = phy->dev;
 	struct sk_buff *skb;
 
+	/*
+	 * The channel manager firmware has its BSSes from
+	 * CMD_BSS_ACTIVATE_CTRL and CMD_SET_BSS_INFO. This command would put
+	 * values in the network type and the operating mode that its power
+	 * management does not know, and it would never let the BSS sleep.
+	 */
+	if (mt7615_firmware_cnm(dev))
+		return sta && enable ? mt7615_mcu_set_bss_conn(phy, vif) : 0;
+
 	if (mvif->mt76.omac_idx >= REPEATER_BSSID_START)
 		mt7615_mcu_muar_config(dev, vif, true, enable);
 
@@ -940,7 +1029,9 @@ mt7615_mcu_wtbl_sta_add(struct mt7615_phy *phy, struct ieee80211_vif *vif,
 						 NULL, wtbl_hdr);
 		if (sta)
 			mt76_connac_mcu_wtbl_ht_tlv(&dev->mt76, wskb, sta,
-						    NULL, wtbl_hdr, true, true);
+						    NULL, wtbl_hdr,
+						    !dev->mphy.cap.no_ldpc,
+						    !dev->mphy.cap.no_ldpc);
 		mt76_connac_mcu_wtbl_hdr_trans_tlv(wskb, vif, &msta->wcid,
 						   NULL, wtbl_hdr);
 	}
@@ -1278,6 +1369,379 @@ static const struct mt7615_mcu_ops uni_update_ops = {
  * The MT6765 firmware takes the extended device, BSS and station records,
  * and runs power save by itself like the other offload firmware.
  */
+enum {
+	MT7615_PHY_HR_DSSS,
+	MT7615_PHY_ERP,
+	MT7615_PHY_ERP_P2P,
+	MT7615_PHY_OFDM,
+	MT7615_PHY_HT,
+	MT7615_PHY_VHT,
+};
+
+/* rate set bit and rate code of each legacy rate, by bitrate */
+static const struct {
+	u16 bitrate;
+	u8 bit;
+	u8 code;
+} mt7615_legacy_rates[] = {
+	{  10,  0, 0x00 }, {  20,  1, 0x01 }, {  55,  2, 0x02 },
+	{ 110,  3, 0x03 }, {  60,  6, 0x4b }, {  90,  7, 0x4f },
+	{ 120,  8, 0x4a }, { 180,  9, 0x4e }, { 240, 10, 0x49 },
+	{ 360, 11, 0x4d }, { 480, 12, 0x48 }, { 540, 13, 0x4c },
+};
+
+static u16 mt7615_mcu_rate_set(struct ieee80211_supported_band *sband,
+			       u32 rates, u16 *lowest_code)
+{
+	u16 set = 0, lowest = U16_MAX;
+	int i, j;
+
+	for (i = 0; i < sband->n_bitrates; i++) {
+		if (!(rates & BIT(i)))
+			continue;
+
+		for (j = 0; j < ARRAY_SIZE(mt7615_legacy_rates); j++) {
+			if (mt7615_legacy_rates[j].bitrate !=
+			    sband->bitrates[i].bitrate)
+				continue;
+
+			set |= BIT(mt7615_legacy_rates[j].bit);
+			if (sband->bitrates[i].bitrate < lowest) {
+				lowest = sband->bitrates[i].bitrate;
+				if (lowest_code)
+					*lowest_code = mt7615_legacy_rates[j].code;
+			}
+		}
+	}
+
+	return set;
+}
+
+/* the rates of a peer as the set of PHY types that it supports */
+static u8 mt7615_mcu_phy_types(struct ieee80211_sta *sta,
+			       enum nl80211_band band, u16 rates)
+{
+	u8 types = 0;
+
+	if (band != NL80211_BAND_2GHZ)
+		types |= BIT(MT7615_PHY_OFDM);
+	else if (rates & GENMASK(3, 0))
+		types |= BIT(MT7615_PHY_HR_DSSS);
+	if (band == NL80211_BAND_2GHZ && (rates & GENMASK(13, 6)))
+		types |= BIT(MT7615_PHY_ERP);
+	if (sta->deflink.ht_cap.ht_supported)
+		types |= BIT(MT7615_PHY_HT);
+	if (sta->deflink.vht_cap.vht_supported)
+		types |= BIT(MT7615_PHY_VHT);
+
+	return types;
+}
+
+/*
+ * CMD_UPDATE_STA_RECORD: the channel manager firmware does the power
+ * management, the rate control and the block ack sessions of the stations that
+ * it has a record of. It writes their entries in the WLAN table by itself.
+ */
+#define MT6765_STA_TYPE_AP		(BIT(0) | BIT(6))
+#define MT6765_STA_TYPE_TDLS		(BIT(0) | BIT(7))
+#define MT6765_STA_TYPE_GC		(BIT(1) | BIT(5))
+#define MT6765_STA_TYPE_GO		(BIT(1) | BIT(6))
+#define MT6765_STA_STATE_CONNECTED	2
+#define MT6765_RTS_POLICY_LEGACY	3
+
+struct mt6765_sta_record {
+	u8 sta_idx;
+	u8 type;
+	u8 addr[ETH_ALEN];
+	__le16 aid;
+	__le16 listen_interval;
+	u8 bss_idx;
+	u8 phy_types;
+	__le16 rates;
+	__le16 basic_rates;
+	u8 qos;
+	u8 uapsd;
+	u8 state;
+	u8 mcs_set;
+	u8 mcs32;
+	u8 rsv1;
+	u8 rx_mcs[IEEE80211_HT_MCS_MASK_LEN];
+	__le16 rx_highest;
+	__le32 tx_rate_info;
+	__le16 ht_cap;
+	__le16 ht_ext_cap;
+	__le32 tx_bf_cap;
+	u8 ampdu_param;
+	u8 asel_cap;
+	u8 rcpi;		/* 0xff: not known */
+	u8 need_resp;
+	u8 uapsd_ac;
+	u8 uapsd_sp;
+	u8 wlan_idx;
+	u8 bmc_wlan_idx;	/* 0xff: none */
+	__le32 vht_cap;
+	__le16 vht_rx_mcs;
+	__le16 vht_rx_highest;
+	__le16 vht_tx_mcs;
+	__le16 vht_tx_highest;
+	u8 rts_policy;
+	u8 vht_op_mode;
+	u8 traffic_type;
+	u8 tx_gf;
+	u8 tx_sgi;
+	u8 tx_stbc;
+	__le16 default_rate;
+	u8 tx_ampdu;
+	u8 rx_ampdu;
+	u8 rsv2[2];
+	__le32 fixed_rate;
+	__le16 max_link_speed;
+	__le16 min_link_speed;
+	__le32 flags;
+	u8 tx_ba_size;
+	u8 rx_ba_size;
+	u8 rsv3[2];
+	__le16 pfmu_id;		/* 0xffff: no beamforming */
+	u8 bf[30];
+	u8 tx_amsdu;
+	u8 rx_amsdu;
+	u8 rsv4[2];
+	__le32 max_amsdu_len;
+} __packed;
+
+static int
+mt6765_mcu_add_sta(struct mt7615_phy *phy, struct ieee80211_vif *vif,
+		   struct ieee80211_sta *sta, bool enable)
+{
+	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
+	enum nl80211_band band = phy->mt76->chandef.chan->band;
+	struct mt7615_dev *dev = phy->dev;
+	struct ieee80211_supported_band *sband;
+	struct ieee80211_sta_vht_cap *vht;
+	struct mt6765_sta_record *req;
+	struct ieee80211_sta_ht_cap *ht;
+	struct mt7615_sta *msta;
+	u16 default_rate, rates;
+	int ret;
+
+	BUILD_BUG_ON(sizeof(*req) != 136);
+
+	/* the entry of the group addressed frames */
+	if (!sta)
+		return mt7615_mcu_add_sta(phy, vif, sta, enable);
+
+	msta = (struct mt7615_sta *)sta->drv_priv;
+	if (!enable) {
+		struct {
+			u8 action;	/* 0: this station */
+			u8 sta_idx;
+			u8 bss_idx;
+			u8 rsv;
+		} __packed req_remove = {
+			.sta_idx = msta->wcid.idx,
+			.bss_idx = mvif->mt76.idx,
+		};
+
+		return mt76_mcu_send_msg(&dev->mt76,
+					 MCU_CE_CMD(REMOVE_STA_RECORD),
+					 &req_remove, sizeof(req_remove),
+					 false);
+	}
+
+	req = kzalloc(sizeof(*req), GFP_KERNEL);
+	if (!req)
+		return -ENOMEM;
+
+	sband = phy->mt76->hw->wiphy->bands[band];
+	rates = mt7615_mcu_rate_set(sband, sta->deflink.supp_rates[band],
+				    &default_rate);
+	ht = &sta->deflink.ht_cap;
+	vht = &sta->deflink.vht_cap;
+
+	req->sta_idx = msta->wcid.idx;
+	if (vif->type != NL80211_IFTYPE_STATION)
+		/* a soft AP is on the P2P network of the firmware */
+		req->type = MT6765_STA_TYPE_GC;
+	else if (sta->tdls)
+		req->type = MT6765_STA_TYPE_TDLS;
+	else
+		req->type = vif->p2p ? MT6765_STA_TYPE_GO : MT6765_STA_TYPE_AP;
+	ether_addr_copy(req->addr, sta->addr);
+	req->aid = cpu_to_le16(vif->type == NL80211_IFTYPE_STATION &&
+			       !sta->tdls ? vif->cfg.aid : sta->aid);
+	req->listen_interval =
+		cpu_to_le16(phy->mt76->hw->conf.listen_interval);
+	req->bss_idx = mvif->mt76.idx;
+	req->phy_types = mt7615_mcu_phy_types(sta, band, rates);
+	req->rates = cpu_to_le16(rates);
+	req->basic_rates =
+		cpu_to_le16(mt7615_mcu_rate_set(sband,
+						vif->bss_conf.basic_rates,
+						&default_rate));
+	req->default_rate = cpu_to_le16(default_rate);
+	req->qos = sta->wme;
+	req->state = MT6765_STA_STATE_CONNECTED;
+	req->rcpi = 0xff;
+	req->wlan_idx = msta->wcid.idx;
+	req->bmc_wlan_idx = 0xff;
+	req->rts_policy = MT6765_RTS_POLICY_LEGACY;
+	req->tx_ampdu = 1;
+	req->rx_ampdu = 1;
+	req->tx_ba_size = IEEE80211_MAX_AMPDU_BUF_HT;
+	req->rx_ba_size = IEEE80211_MAX_AMPDU_BUF_HT;
+	req->pfmu_id = cpu_to_le16(0xffff);
+
+	if (ht->ht_supported) {
+		req->mcs_set = ht->mcs.rx_mask[0];
+		memcpy(req->rx_mcs, ht->mcs.rx_mask, sizeof(req->rx_mcs));
+		req->rx_highest = ht->mcs.rx_highest;
+		req->ht_cap = cpu_to_le16(ht->cap);
+		req->ampdu_param = ht->ampdu_factor | ht->ampdu_density << 2;
+		req->tx_sgi = !!(ht->cap & (IEEE80211_HT_CAP_SGI_20 |
+					    IEEE80211_HT_CAP_SGI_40));
+	}
+	if (vht->vht_supported) {
+		req->vht_cap = cpu_to_le32(vht->cap);
+		req->vht_rx_mcs = vht->vht_mcs.rx_mcs_map;
+		req->vht_rx_highest = vht->vht_mcs.rx_highest;
+		req->vht_tx_mcs = vht->vht_mcs.tx_mcs_map;
+		req->vht_tx_highest = vht->vht_mcs.tx_highest;
+	}
+
+	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(UPDATE_STA_RECORD),
+				req, sizeof(*req), false);
+	kfree(req);
+
+	return ret;
+}
+
+static u8 mt6765_mcu_get_cipher(u32 cipher)
+{
+	switch (cipher) {
+	case WLAN_CIPHER_SUITE_TKIP:
+		return 2;
+	case WLAN_CIPHER_SUITE_CCMP:
+		return 4;
+	case WLAN_CIPHER_SUITE_AES_CMAC:
+		return 6;
+	case WLAN_CIPHER_SUITE_SMS4:
+		return 8;
+	case WLAN_CIPHER_SUITE_CCMP_256:
+		return 10;
+	case WLAN_CIPHER_SUITE_GCMP:
+		return 11;
+	case WLAN_CIPHER_SUITE_GCMP_256:
+		return 12;
+	default:
+		return 0;
+	}
+}
+
+struct mt6765_key_cmd {
+	u8 add;
+	u8 tx;
+	u8 pairwise;
+	u8 authenticator;	/* swaps the MIC keys */
+	u8 addr[ETH_ALEN];
+	u8 bss_idx;
+	u8 cipher;
+	u8 key_idx;
+	u8 key_len;
+	u8 wlan_idx;
+	u8 mfp;
+	u8 key[32];
+	u8 rsc[16];
+} __packed;
+
+static void
+mt6765_mcu_init_key_cmd(struct mt6765_key_cmd *req, struct ieee80211_vif *vif,
+			struct ieee80211_sta *sta, struct mt76_wcid *wcid,
+			struct ieee80211_key_conf *key)
+{
+	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
+
+	memset(req, 0, sizeof(*req));
+	req->pairwise = !!(key->flags & IEEE80211_KEY_FLAG_PAIRWISE);
+	req->bss_idx = mvif->mt76.idx;
+	req->key_idx = key->keyidx;
+	req->wlan_idx = wcid->idx;
+
+	if (sta)
+		ether_addr_copy(req->addr, sta->addr);
+	else if (vif->type == NL80211_IFTYPE_STATION)
+		ether_addr_copy(req->addr, vif->bss_conf.bssid);
+	else
+		ether_addr_copy(req->addr, vif->addr);
+}
+
+/*
+ * CMD_ADD_REMOVE_KEY: the channel manager firmware has to know the keys, not
+ * just to find them in the WLAN table: it protects the management frames that
+ * it sends, those of the block ack sessions, when the station asks for it.
+ */
+int mt7615_mcu_set_key(struct mt7615_dev *dev, struct ieee80211_vif *vif,
+		       struct ieee80211_sta *sta, struct mt76_wcid *wcid,
+		       struct ieee80211_key_conf *key)
+{
+	u32 addr = MT_WTBL_BASE(dev) + wcid->idx * MT_WTBL_ENTRY_SIZE + 30 * 4;
+	u8 cipher = mt6765_mcu_get_cipher(key->cipher);
+	struct mt6765_key_cmd req;
+	int ret;
+
+	if (!cipher || key->keylen > sizeof(req.key))
+		return -EOPNOTSUPP;
+
+	mt6765_mcu_init_key_cmd(&req, vif, sta, wcid, key);
+	req.add = 1;
+	req.tx = req.pairwise || vif->type != NL80211_IFTYPE_STATION;
+	req.cipher = cipher;
+	req.key_len = key->keylen;
+	req.mfp = req.pairwise && sta && sta->mfp;
+
+	memcpy(req.key, key->key, key->keylen);
+	if (key->cipher == WLAN_CIPHER_SUITE_TKIP) {
+		/* Rx/Tx MIC keys are swapped */
+		memcpy(req.key + 16, key->key + 24, 8);
+		memcpy(req.key + 24, key->key + 16, 8);
+	}
+
+	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(ADD_REMOVE_KEY), &req,
+				sizeof(req), false);
+	if (ret < 0)
+		goto out;
+
+	/* there is no reply: the key is in use once it is in the table */
+	if (key->cipher == WLAN_CIPHER_SUITE_AES_CMAC)
+		addr += 16;
+	if (!mt76_poll_msec(dev, addr, ~0, get_unaligned_le32(req.key), 100)) {
+		dev_err(dev->mt76.dev, "key %d of station %d not taken\n",
+			key->keyidx, wcid->idx);
+		ret = -ETIMEDOUT;
+	}
+out:
+	memzero_explicit(&req, sizeof(req));
+
+	return ret < 0 ? ret : 0;
+}
+
+int mt7615_mcu_remove_key(struct mt7615_dev *dev, struct ieee80211_vif *vif,
+			  struct ieee80211_sta *sta, struct mt76_wcid *wcid,
+			  struct ieee80211_key_conf *key)
+{
+	struct mt6765_key_cmd req;
+	int ret;
+
+	/* the management group key goes with the group key */
+	if (key->cipher == WLAN_CIPHER_SUITE_AES_CMAC)
+		return 0;
+
+	mt6765_mcu_init_key_cmd(&req, vif, sta, wcid, key);
+	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(ADD_REMOVE_KEY), &req,
+				sizeof(req), false);
+
+	return ret < 0 ? ret : 0;
+}
+
 /*
  * CMD_UPDATE_BEACON_CONTENT: the channel manager firmware composes the
  * beacon itself, from the capabilities and the elements of the mac80211
@@ -1369,7 +1833,7 @@ static const struct mt7615_mcu_ops mt6765_update_ops = {
 	.add_bss_info = mt7615_mcu_add_bss,
 	.add_tx_ba = mt7615_mcu_sta_tx_ba,
 	.add_rx_ba = mt7615_mcu_sta_rx_ba,
-	.sta_add = mt7615_mcu_add_sta,
+	.sta_add = mt6765_mcu_add_sta,
 	.set_drv_ctrl = mt7615_mcu_lp_drv_pmctrl,
 	.set_fw_ctrl = mt7615_mcu_fw_pmctrl,
 	.set_sta_decap_offload = mt7615_mcu_sta_update_hdr_trans,
@@ -1661,7 +2125,6 @@ int mt7615_mcu_fw_log_2_host(struct mt7615_dev *dev, u8 ctrl)
 
 	/* the MT6765 one logs as debug messages, see the CE command */
 	if (is_mt6765(&dev->mt76)) {
-		data.ctrl_val = !!ctrl;
 		return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(FWLOG_2_HOST),
 					 &data, sizeof(data), false);
 	}
@@ -2900,54 +3363,6 @@ struct mt7615_bss_info_req {
 	u8 rsv3[4];
 } __packed;
 
-enum {
-	MT7615_PHY_HR_DSSS,
-	MT7615_PHY_ERP,
-	MT7615_PHY_ERP_P2P,
-	MT7615_PHY_OFDM,
-	MT7615_PHY_HT,
-	MT7615_PHY_VHT,
-};
-
-/* rate set bit and rate code of each legacy rate, by bitrate */
-static const struct {
-	u16 bitrate;
-	u8 bit;
-	u8 code;
-} mt7615_legacy_rates[] = {
-	{  10,  0, 0x00 }, {  20,  1, 0x01 }, {  55,  2, 0x02 },
-	{ 110,  3, 0x03 }, {  60,  6, 0x4b }, {  90,  7, 0x4f },
-	{ 120,  8, 0x4a }, { 180,  9, 0x4e }, { 240, 10, 0x49 },
-	{ 360, 11, 0x4d }, { 480, 12, 0x48 }, { 540, 13, 0x4c },
-};
-
-static u16 mt7615_mcu_rate_set(struct ieee80211_supported_band *sband,
-			       u32 rates, u16 *lowest_code)
-{
-	u16 set = 0, lowest = U16_MAX;
-	int i, j;
-
-	for (i = 0; i < sband->n_bitrates; i++) {
-		if (!(rates & BIT(i)))
-			continue;
-
-		for (j = 0; j < ARRAY_SIZE(mt7615_legacy_rates); j++) {
-			if (mt7615_legacy_rates[j].bitrate !=
-			    sband->bitrates[i].bitrate)
-				continue;
-
-			set |= BIT(mt7615_legacy_rates[j].bit);
-			if (sband->bitrates[i].bitrate < lowest) {
-				lowest = sband->bitrates[i].bitrate;
-				if (lowest_code)
-					*lowest_code = mt7615_legacy_rates[j].code;
-			}
-		}
-	}
-
-	return set;
-}
-
 int mt7615_mcu_set_bss_conn(struct mt7615_phy *phy, struct ieee80211_vif *vif)
 {
 	struct cfg80211_chan_def *chandef = &phy->mt76->chandef;
@@ -3067,25 +3482,15 @@ int mt7615_mcu_set_bss_conn(struct mt7615_phy *phy, struct ieee80211_vif *vif)
 		struct mt7615_sta *msta = (struct mt7615_sta *)sta->drv_priv;
 		u32 rates = sta->deflink.supp_rates[band];
 		u16 ops = mt7615_mcu_rate_set(sband, rates, NULL);
-		bool ofdm = ops & GENMASK(13, 6);
 
 		req.ap_sta_idx = msta->wcid.idx;
 		req.op_rates = cpu_to_le16(ops);
-
-		if (band != NL80211_BAND_2GHZ) {
+		req.phy_types = mt7615_mcu_phy_types(sta, band, ops);
+		if (band != NL80211_BAND_2GHZ)
 			req.nonht_phy = MT7615_PHY_OFDM;
-			req.phy_types = BIT(MT7615_PHY_OFDM);
-		} else {
-			req.nonht_phy = ofdm ? MT7615_PHY_ERP :
-					       MT7615_PHY_HR_DSSS;
-			req.phy_types = BIT(MT7615_PHY_HR_DSSS);
-			if (ofdm)
-				req.phy_types |= BIT(MT7615_PHY_ERP);
-		}
-		if (sta->deflink.ht_cap.ht_supported)
-			req.phy_types |= BIT(MT7615_PHY_HT);
-		if (sta->deflink.vht_cap.vht_supported)
-			req.phy_types |= BIT(MT7615_PHY_VHT);
+		else
+			req.nonht_phy = ops & GENMASK(13, 6) ?
+					MT7615_PHY_ERP : MT7615_PHY_HR_DSSS;
 	}
 	rcu_read_unlock();
 

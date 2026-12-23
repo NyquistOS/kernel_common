@@ -83,9 +83,9 @@ static irqreturn_t mt7615_irq_handler(int irq, void *dev_instance)
 	return IRQ_HANDLED;
 }
 
-static void mt7615_irq_tasklet(struct tasklet_struct *t)
+/* Acknowledge the pending interrupts and hand them out */
+void mt7615_mmio_irq_poll(struct mt7615_dev *dev)
 {
-	struct mt7615_dev *dev = from_tasklet(dev, t, mt76.irq_tasklet);
 	u32 intr, mask = 0, tx_mcu_mask = mt7615_tx_mcu_int_mask(dev);
 	u32 mcu_int;
 
@@ -130,6 +130,14 @@ static void mt7615_irq_tasklet(struct tasklet_struct *t)
 	queue_work(dev->mt76.wq, &dev->reset_work);
 	wake_up(&dev->reset_wait);
 }
+EXPORT_SYMBOL_GPL(mt7615_mmio_irq_poll);
+
+static void mt7615_irq_tasklet(struct tasklet_struct *t)
+{
+	struct mt7615_dev *dev = from_tasklet(dev, t, mt76.irq_tasklet);
+
+	mt7615_mmio_irq_poll(dev);
+}
 
 static u32 __mt7615_reg_addr(struct mt7615_dev *dev, u32 addr)
 {
@@ -147,6 +155,15 @@ static u32 __mt7615_reg_addr(struct mt7615_dev *dev, u32 addr)
  */
 static bool mt7615_reg_powered(struct mt7615_dev *dev, u32 offset)
 {
+	/* a sleeping firmware only leaves the ownership register powered */
+	if (is_mt6765(&dev->mt76) &&
+	    test_bit(MT76_STATE_PM, &dev->mphy.state) &&
+	    offset != MT_CONN_HIF_ON_LPCTL) {
+		WARN_ONCE(1, "register 0x%x accessed under firmware own\n",
+			  offset);
+		return false;
+	}
+
 	if (!test_bit(MT76_STATE_POWER_OFF, &dev->mphy.state))
 		return true;
 

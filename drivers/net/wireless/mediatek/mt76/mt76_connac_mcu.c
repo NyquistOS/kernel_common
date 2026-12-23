@@ -402,12 +402,7 @@ void mt76_connac_mcu_sta_basic_tlv(struct mt76_dev *dev, struct sk_buff *skb,
 	switch (vif->type) {
 	case NL80211_IFTYPE_MESH_POINT:
 	case NL80211_IFTYPE_AP:
-		/*
-		 * The channel manager firmware of the MT6765 has a soft AP on
-		 * its P2P network, as the vendor driver does: its stations
-		 * are group clients.
-		 */
-		if ((vif->p2p || is_mt6765(dev)) && !is_mt7921(dev))
+		if (vif->p2p && !is_mt7921(dev))
 			conn_type = CONNECTION_P2P_GC;
 		else
 			conn_type = CONNECTION_INFRA_STA;
@@ -1736,6 +1731,7 @@ void mt76_connac_mcu_build_rnr_scan_param(struct mt76_dev *mdev,
 EXPORT_SYMBOL_GPL(mt76_connac_mcu_build_rnr_scan_param);
 
 #define MT76_CONNAC_SCAN_CHANNEL_TIME		60
+#define MT76_CONNAC_SCAN_BEACON_TIME		110
 int mt76_connac_mcu_hw_scan(struct mt76_phy *phy, struct ieee80211_vif *vif,
 			    struct ieee80211_scan_request *scan_req)
 {
@@ -1781,8 +1777,15 @@ int mt76_connac_mcu_hw_scan(struct mt76_phy *phy, struct ieee80211_vif *vif,
 	req->ssids_num = n_ssids;
 
 	duration = is_mt7921(phy->dev) ? 0 : MT76_CONNAC_SCAN_CHANNEL_TIME;
-	/* increase channel time for passive scan */
-	if (!sreq->n_ssids)
+	if (is_mt6765(phy->dev))
+		/*
+		 * The firmware sends its probe requests at 1 Mbit/s, which an
+		 * access point without the 802.11b rates does not answer: stay
+		 * for a beacon.
+		 */
+		duration = MT76_CONNAC_SCAN_BEACON_TIME;
+	else if (!sreq->n_ssids)
+		/* increase channel time for passive scan */
 		duration *= 2;
 	req->timeout_value = cpu_to_le16(sreq->n_channels * duration);
 	req->channel_min_dwell_time = cpu_to_le16(duration);

@@ -94,9 +94,7 @@ static struct mt76_wcid *mt7615_rx_get_wcid(struct mt7615_dev *dev,
 	if (unicast || !wcid)
 		return wcid;
 
-	if (!wcid->sta)
-		return NULL;
-
+	/* the group key of a BSS can have an entry of its own */
 	sta = container_of(wcid, struct mt7615_sta, wcid);
 	if (!sta->vif)
 		return NULL;
@@ -246,20 +244,26 @@ static void mt7615_mac_fill_tm_rx(struct mt7615_phy *phy, __le32 *rxv)
 }
 
 /* The HW does not translate the mac header to 802.3 for mesh point */
-static int mt7615_reverse_frag0_hdr_trans(struct sk_buff *skb, u16 hdr_gap)
+/*
+ * Turn an Ethernet frame of the hardware back into the 802.11 frame that it
+ * was: the first fragment of a longer one, or a group frame. mac80211 only
+ * takes Ethernet frames whose station is known, and the entry of a group key
+ * does not name one.
+ */
+static int mt7615_reverse_hdr_trans(struct sk_buff *skb, __le32 *rxd,
+				    u16 hdr_gap)
 {
 	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
 	struct ethhdr *eth_hdr = (struct ethhdr *)(skb->data + hdr_gap);
 	struct mt7615_sta *msta = (struct mt7615_sta *)status->wcid;
-	__le32 *rxd = (__le32 *)skb->data;
 	struct ieee80211_sta *sta;
 	struct ieee80211_vif *vif;
 	struct ieee80211_hdr hdr;
 	u16 frame_control;
+	bool unicast;
 
-	if (le32_get_bits(rxd[1], MT_RXD1_NORMAL_ADDR_TYPE) !=
-	    MT_RXD1_NORMAL_U2M)
-		return -EINVAL;
+	unicast = (le32_to_cpu(rxd[1]) & MT_RXD1_NORMAL_ADDR_TYPE) ==
+		  MT_RXD1_NORMAL_U2M;
 
 	if (!(le32_to_cpu(rxd[0]) & MT_RXD0_NORMAL_GROUP_4))
 		return -EINVAL;
@@ -267,17 +271,32 @@ static int mt7615_reverse_frag0_hdr_trans(struct sk_buff *skb, u16 hdr_gap)
 	if (!msta || !msta->vif)
 		return -EINVAL;
 
-	sta = container_of((void *)msta, struct ieee80211_sta, drv_priv);
 	vif = container_of((void *)msta->vif, struct ieee80211_vif, drv_priv);
 
 	/* store the info from RXD and ethhdr to avoid being overridden */
 	frame_control = le32_get_bits(rxd[4], MT_RXD4_FRAME_CONTROL);
+
+	/* group frames only come from the access point */
+	if (!unicast &&
+	    (vif->type != NL80211_IFTYPE_STATION ||
+	     (frame_control & (IEEE80211_FCTL_TODS | IEEE80211_FCTL_FROMDS)) !=
+	     IEEE80211_FCTL_FROMDS ||
+	     !is_multicast_ether_addr(eth_hdr->h_dest)))
+		return -EINVAL;
+
 	hdr.frame_control = cpu_to_le16(frame_control);
 	hdr.seq_ctrl = cpu_to_le16(le32_get_bits(rxd[6], MT_RXD6_SEQ_CTRL));
 	hdr.duration_id = 0;
 
-	ether_addr_copy(hdr.addr1, vif->addr);
-	ether_addr_copy(hdr.addr2, sta->addr);
+	if (unicast) {
+		sta = container_of((void *)msta, struct ieee80211_sta,
+				   drv_priv);
+		ether_addr_copy(hdr.addr1, vif->addr);
+		ether_addr_copy(hdr.addr2, sta->addr);
+	} else {
+		ether_addr_copy(hdr.addr1, eth_hdr->h_dest);
+		ether_addr_copy(hdr.addr2, vif->bss_conf.bssid);
+	}
 	switch (frame_control & (IEEE80211_FCTL_TODS |
 				 IEEE80211_FCTL_FROMDS)) {
 	case 0:
@@ -335,7 +354,8 @@ static int mt7615_mac_fill_rx(struct mt7615_dev *dev, struct sk_buff *skb)
 	struct ieee80211_supported_band *sband;
 	struct ieee80211_hdr *hdr;
 	struct mt7615_phy *phy2;
-	__le32 *rxd = (__le32 *)skb->data;
+	__le32 *desc = (__le32 *)skb->data;
+	__le32 *rxd = desc;
 	u32 rxd0 = le32_to_cpu(rxd[0]);
 	u32 rxd1 = le32_to_cpu(rxd[1]);
 	u32 rxd2 = le32_to_cpu(rxd[2]);
@@ -590,7 +610,8 @@ static int mt7615_mac_fill_rx(struct mt7615_dev *dev, struct sk_buff *skb)
 
 	hdr_gap = (u8 *)rxd - skb->data + 2 * remove_pad;
 	if (hdr_trans && ieee80211_has_morefrags(fc)) {
-		if (mt7615_reverse_frag0_hdr_trans(skb, hdr_gap))
+		if (!unicast ||
+		    mt7615_reverse_hdr_trans(skb, (__le32 *)skb->data, hdr_gap))
 			return -EINVAL;
 		hdr_trans = false;
 	} else {
@@ -618,6 +639,12 @@ static int mt7615_mac_fill_rx(struct mt7615_dev *dev, struct sk_buff *skb)
 		if (pad_start) {
 			memmove(skb->data + 2, skb->data, pad_start);
 			skb_pull(skb, 2);
+		}
+
+		if (hdr_trans && !unicast) {
+			if (mt7615_reverse_hdr_trans(skb, desc, 0))
+				return -EINVAL;
+			hdr_trans = false;
 		}
 	}
 
@@ -706,6 +733,49 @@ mt7615_mac_tx_rate_val(struct mt7615_dev *dev,
 	return rateval;
 }
 
+/*
+ * The channel manager firmware has the rates of the stations, and aggregates
+ * the frames of the block ack sessions that it sets up. All but the data
+ * frames to a station go out at a basic rate.
+ */
+static void
+mt7615_mac_write_txwi_cnm(struct mt76_phy *mphy, __le32 *txwi,
+			  struct sk_buff *skb, struct ieee80211_sta *sta,
+			  bool beacon)
+{
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	bool multicast = is_multicast_ether_addr(hdr->addr1);
+	struct ieee80211_vif *vif = info->control.vif;
+	__le16 fc = hdr->frame_control;
+	u16 rate;
+
+	if (sta && !multicast && ieee80211_is_data(fc) &&
+	    !(info->flags & IEEE80211_TX_CTL_USE_MINRATE)) {
+		if (ieee80211_is_data_qos(fc) &&
+		    !ieee80211_is_qos_nullfunc(fc) &&
+		    skb->protocol != cpu_to_be16(ETH_P_PAE))
+			txwi[2] &= ~cpu_to_le32(MT_TXD2_BA_DISABLE);
+		return;
+	}
+
+	if (vif)
+		rate = mt76_connac2_mac_tx_rate_val(mphy, &vif->bss_conf,
+						    beacon, multicast);
+	else
+		rate = FIELD_PREP(MT_TX_RATE_MODE, MT_PHY_TYPE_OFDM) |
+		       FIELD_PREP(MT_TX_RATE_IDX, 11);
+
+	if ((info->flags & IEEE80211_TX_CTL_NO_CCK_RATE) &&
+	    FIELD_GET(MT_TX_RATE_MODE, rate) == MT_PHY_TYPE_CCK)
+		rate = FIELD_PREP(MT_TX_RATE_MODE, MT_PHY_TYPE_OFDM) |
+		       FIELD_PREP(MT_TX_RATE_IDX, 11);
+
+	txwi[2] |= cpu_to_le32(MT_TXD2_FIX_RATE);
+	txwi[6] |= cpu_to_le32(MT_TXD6_FIXED_BW |
+			       FIELD_PREP(MT_TXD6_TX_RATE, rate));
+}
+
 int mt7615_mac_write_txwi(struct mt7615_dev *dev, __le32 *txwi,
 			  struct sk_buff *skb, struct mt76_wcid *wcid,
 			  struct ieee80211_sta *sta, int pid,
@@ -733,7 +803,9 @@ int mt7615_mac_write_txwi(struct mt7615_dev *dev, __le32 *txwi,
 		wmm_idx = mvif->wmm_idx;
 	}
 
-	if (sta) {
+	if (mt7615_firmware_cnm(dev)) {
+		tx_count = 15;
+	} else if (sta) {
 		struct mt7615_sta *msta = (struct mt7615_sta *)sta->drv_priv;
 
 		tx_count = msta->rate_count;
@@ -795,8 +867,10 @@ int mt7615_mac_write_txwi(struct mt7615_dev *dev, __le32 *txwi,
 	txwi[4] = 0;
 	txwi[6] = 0;
 
-	if (rate->idx >= 0 && rate->count &&
-	    !(info->flags & IEEE80211_TX_CTL_RATE_CTRL_PROBE)) {
+	if (mt7615_firmware_cnm(dev)) {
+		mt7615_mac_write_txwi_cnm(mphy, txwi, skb, sta, beacon);
+	} else if (rate->idx >= 0 && rate->count &&
+		   !(info->flags & IEEE80211_TX_CTL_RATE_CTRL_PROBE)) {
 		bool stbc = info->flags & IEEE80211_TX_CTL_STBC;
 		u8 bw;
 		u16 rateval = mt7615_mac_tx_rate_val(dev, mphy, rate, stbc,
@@ -878,6 +952,34 @@ bool mt7615_mac_wtbl_update(struct mt7615_dev *dev, int idx, u32 mask)
 			 0, 5000);
 }
 
+/* what the transmit status does not say of the rates of the firmware */
+static void
+mt7615_mac_sta_poll_rate(struct mt7615_dev *dev, struct mt7615_sta *msta)
+{
+	static const u32 short_gi[] = {
+		[RATE_INFO_BW_20] = MT_WTBL_W5_SHORT_GI_20,
+		[RATE_INFO_BW_40] = MT_WTBL_W5_SHORT_GI_40,
+		[RATE_INFO_BW_80] = MT_WTBL_W5_SHORT_GI_80,
+		[RATE_INFO_BW_160] = MT_WTBL_W5_SHORT_GI_160,
+	};
+	static const u8 bw[] = {
+		RATE_INFO_BW_20, RATE_INFO_BW_40,
+		RATE_INFO_BW_80, RATE_INFO_BW_160,
+	};
+	struct rate_info *rate = &msta->wcid.rate;
+	u32 w5;
+
+	if (!rate->flags)
+		return;
+
+	w5 = mt76_rr(dev, mt7615_mac_wtbl_addr(dev, msta->wcid.idx) + 5 * 4);
+	rate->bw = bw[FIELD_GET(MT_WTBL_W5_BW_CAP, w5)];
+	if (w5 & short_gi[rate->bw])
+		rate->flags |= RATE_INFO_FLAGS_SHORT_GI;
+	else
+		rate->flags &= ~RATE_INFO_FLAGS_SHORT_GI;
+}
+
 void mt7615_mac_sta_poll(struct mt7615_dev *dev)
 {
 	static const u8 ac_to_tid[4] = {
@@ -936,6 +1038,9 @@ void mt7615_mac_sta_poll(struct mt7615_dev *dev)
 
 		if (!msta->wcid.sta)
 			continue;
+
+		if (mt7615_firmware_cnm(dev))
+			mt7615_mac_sta_poll_rate(dev, msta);
 
 		sta = container_of((void *)msta, struct ieee80211_sta,
 				   drv_priv);
@@ -1290,10 +1395,39 @@ int mt7615_mac_wtbl_set_key(struct mt7615_dev *dev,
 	return err;
 }
 
+/* the rate that the firmware chose, for the airtime and for user space */
+static void
+mt7615_mac_set_wcid_rate(struct mt7615_sta *sta,
+			 const struct ieee80211_tx_rate *tx_rate,
+			 const struct ieee80211_supported_band *sband)
+{
+	struct rate_info rate = {
+		.bw = RATE_INFO_BW_20,
+	};
+
+	if (tx_rate->flags & IEEE80211_TX_RC_VHT_MCS) {
+		rate.flags = RATE_INFO_FLAGS_VHT_MCS;
+		rate.mcs = ieee80211_rate_get_vht_mcs(tx_rate);
+		rate.nss = ieee80211_rate_get_vht_nss(tx_rate);
+	} else if (tx_rate->flags & IEEE80211_TX_RC_MCS) {
+		rate.flags = RATE_INFO_FLAGS_MCS;
+		rate.mcs = tx_rate->idx;
+	} else {
+		rate.legacy = sband->bitrates[tx_rate->idx].bitrate;
+	}
+
+	/* the status does not have these: mt7615_mac_sta_poll() reads them */
+	if (rate.flags) {
+		rate.bw = sta->wcid.rate.bw;
+		rate.flags |= sta->wcid.rate.flags & RATE_INFO_FLAGS_SHORT_GI;
+	}
+	sta->wcid.rate = rate;
+}
+
 static bool mt7615_fill_txs(struct mt7615_dev *dev, struct mt7615_sta *sta,
 			    struct ieee80211_tx_info *info, __le32 *txs_data)
 {
-	struct ieee80211_supported_band *sband;
+	struct ieee80211_supported_band *sband = NULL;
 	struct mt7615_rate_set *rs;
 	struct mt76_phy *mphy;
 	int first_idx = 0, last_idx;
@@ -1334,8 +1468,10 @@ static bool mt7615_fill_txs(struct mt7615_dev *dev, struct mt7615_sta *sta,
 
 	first_idx = max_t(int, 0, last_idx - (count - 1) / MT7615_RATE_RETRY);
 
-	if (fixed_rate) {
+	if (fixed_rate || mt7615_firmware_cnm(dev)) {
 		info->status.rates[0].count = count;
+		if (mt7615_firmware_cnm(dev))
+			info->status.rates[0].flags = 0;
 		i = 0;
 		goto out;
 	}
@@ -1430,6 +1566,9 @@ out:
 
 	info->status.rates[i].idx = final_rate;
 	info->status.rates[i].flags = final_rate_flags;
+
+	if (mt7615_firmware_cnm(dev) && !fixed_rate)
+		mt7615_mac_set_wcid_rate(sta, &info->status.rates[i], sband);
 
 	return true;
 }
@@ -1701,6 +1840,9 @@ void mt7615_mac_set_scs(struct mt7615_phy *phy, bool enable)
 	bool ext_phy = phy != &dev->phy;
 	u32 reg, mask;
 
+	if (!mt7615_host_phy_regs(dev))
+		return;
+
 	mt7615_mutex_acquire(dev);
 
 	if (phy->scs_en == enable)
@@ -1735,6 +1877,9 @@ void mt7615_mac_enable_nf(struct mt7615_dev *dev, bool ext_phy)
 {
 	u32 rxtd, reg;
 
+	if (!mt7615_host_phy_regs(dev))
+		return;
+
 	if (is_mt7663(&dev->mt76))
 		reg = MT7663_WF_PHY_R0_PHYMUX_5;
 	else
@@ -1754,6 +1899,9 @@ void mt7615_mac_cca_stats_reset(struct mt7615_phy *phy)
 	struct mt7615_dev *dev = phy->dev;
 	bool ext_phy = phy != &dev->phy;
 	u32 reg;
+
+	if (!mt7615_host_phy_regs(dev))
+		return;
 
 	if (is_mt7663(&dev->mt76))
 		reg = MT7663_WF_PHY_R0_PHYMUX_5;
@@ -1868,6 +2016,9 @@ mt7615_phy_get_nf(struct mt7615_dev *dev, int idx)
 	static const u8 nf_power[] = { 92, 89, 86, 83, 80, 75, 70, 65, 60, 55, 52 };
 	u32 reg, val, sum = 0, n = 0;
 	int i;
+
+	if (!mt7615_host_phy_regs(dev))
+		return 0;
 
 	if (is_mt7663(&dev->mt76))
 		reg = MT7663_WF_PHY_RXTD(20);
@@ -2060,8 +2211,12 @@ void mt7615_pm_power_save_work(struct work_struct *work)
 		goto out;
 	}
 
-	if (!mt7615_mcu_set_fw_ctrl(dev))
+	if (!mt7615_mcu_set_fw_ctrl(dev) &&
+	    test_bit(MT76_STATE_PM, &dev->mphy.state)) {
+		/* it would only wake the firmware up again */
+		cancel_delayed_work_sync(&dev->mphy.mac_work);
 		return;
+	}
 out:
 	queue_delayed_work(dev->mt76.wq, &dev->pm.ps_work, delta);
 }
@@ -2304,6 +2459,10 @@ int mt7615_mac_set_beacon_filter(struct mt7615_phy *phy,
 	default:
 		break;
 	}
+
+	/* a beaconing WMAC serves its stations: keep it awake */
+	if (is_mt6765(&dev->mt76))
+		dev->pm.enable = dev->pm.enable_user && !phy->n_beacon_vif;
 
 	err = mt7615_mcu_set_bss_pm(dev, vif, !phy->n_beacon_vif);
 	if (err)
