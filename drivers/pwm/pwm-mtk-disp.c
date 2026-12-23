@@ -217,6 +217,16 @@ static int mtk_disp_pwm_get_state(struct pwm_chip *chip,
 	state->duty_cycle = DIV64_U64_ROUND_UP(high_width * (clk_div + 1) * NSEC_PER_SEC,
 					       rate);
 	state->polarity = PWM_POLARITY_NORMAL;
+
+	/*
+	 * The bootloader may have left the PWM running, to keep the backlight
+	 * on. Hold its clocks then, as if it had been enabled here.
+	 */
+	if (state->enabled && !mdp->enabled) {
+		mdp->enabled = true;
+		return 0;
+	}
+
 	clk_disable_unprepare(mdp->clk_mm);
 	clk_disable_unprepare(mdp->clk_main);
 
