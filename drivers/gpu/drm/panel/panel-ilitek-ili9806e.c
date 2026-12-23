@@ -33,6 +33,7 @@ struct ili9806e_panel {
 	struct regulator_bulk_data supplies[2];
 	const struct panel_desc *desc;
 	enum drm_panel_orientation orientation;
+	ktime_t awake;			/* when the panel is out of sleep mode */
 };
 
 static const char * const regulator_names[] = {
@@ -58,9 +59,9 @@ static int ili9806e_power_on(struct ili9806e_panel *ctx)
 		return ret;
 	}
 
-	usleep_range(10000, 20000);
+	usleep_range(10000, 11000);
 	gpiod_set_value(ctx->reset_gpio, 0);
-	usleep_range(10000, 20000);
+	usleep_range(10000, 11000);
 
 	return 0;
 }
@@ -87,8 +88,7 @@ static int ili9806e_on(struct ili9806e_panel *ili9806e)
 		ili9806e->desc->init_sequence(&ctx);
 
 	mipi_dsi_dcs_exit_sleep_mode_multi(&ctx);
-	mipi_dsi_msleep(&ctx, 120);
-	mipi_dsi_dcs_set_display_on_multi(&ctx);
+	ili9806e->awake = ktime_add_ms(ktime_get(), 120);
 
 	return ctx.accum_err;
 }
@@ -120,6 +120,21 @@ static int ili9806e_prepare(struct drm_panel *panel)
 	}
 
 	return 0;
+}
+
+/* The video stream and whatever follows the panel start while it wakes up */
+static int ili9806e_enable(struct drm_panel *panel)
+{
+	struct ili9806e_panel *ili9806e = to_ili9806e_panel(panel);
+	struct mipi_dsi_multi_context ctx = { .dsi = ili9806e->dsi };
+	s64 us = ktime_us_delta(ili9806e->awake, ktime_get());
+
+	if (us > 0)
+		fsleep(us);
+
+	mipi_dsi_dcs_set_display_on_multi(&ctx);
+
+	return ctx.accum_err;
 }
 
 static int ili9806e_unprepare(struct drm_panel *panel)
@@ -155,6 +170,7 @@ static enum drm_panel_orientation ili9806e_get_orientation(struct drm_panel *pan
 
 static const struct drm_panel_funcs ili9806e_funcs = {
 	.prepare = ili9806e_prepare,
+	.enable = ili9806e_enable,
 	.unprepare = ili9806e_unprepare,
 	.get_modes = ili9806e_get_modes,
 	.get_orientation = ili9806e_get_orientation,
