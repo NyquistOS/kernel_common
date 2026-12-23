@@ -55,6 +55,7 @@
 	backlight: backlight {
 		compatible = "pwm-backlight";
 		pwms = <&disp_pwm 0 39385>;
+		power-supply = <&vsys>;
 	};
 
 	/*
@@ -1080,6 +1081,14 @@
 		pinctrl-0 = <&wheel_pins>;
 	};
 
+	/* The system rail of the charger, which feeds the backlight driver */
+	vsys: regulator-vsys {
+		compatible = "regulator-fixed";
+		regulator-name = "vsys";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
 	/*
 	 * The headphone power tree: a DC-DC converter feeds the DAC analog and
 	 * headphone amplifier rails, switched on parent first.
@@ -1205,7 +1214,6 @@
 &cci {
 	operating-points-v2 = <&cci_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
 	status = "okay";
 };
 
@@ -1230,49 +1238,41 @@
 &cpu0 {
 	operating-points-v2 = <&cluster0_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
 };
 
 &cpu1 {
 	operating-points-v2 = <&cluster0_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
 };
 
 &cpu2 {
 	operating-points-v2 = <&cluster0_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
 };
 
 &cpu3 {
 	operating-points-v2 = <&cluster0_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
 };
 
 &cpu4 {
 	operating-points-v2 = <&cluster1_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
 };
 
 &cpu5 {
 	operating-points-v2 = <&cluster1_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
 };
 
 &cpu6 {
 	operating-points-v2 = <&cluster1_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
 };
 
 &cpu7 {
 	operating-points-v2 = <&cluster1_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
 };
 
 &disp_pwm {
@@ -1290,7 +1290,7 @@
 	 * The panel takes its supplies from the always-on 2.8 V and 1.8 V
 	 * I/O rails: the stock firmware switches no supply for it.
 	 */
-	panel@0 {
+	panel: panel@0 {
 		compatible = "zaqe,p30-panel", "ilitek,ili9806e";
 		reg = <0>;
 		vdd-supply = <&mt6357_vio28_reg>;
@@ -1332,8 +1332,10 @@
 		vdd-supply = <&mt6357_vldo28_reg>;
 		touchscreen-size-x = <480>;
 		touchscreen-size-y = <854>;
-		pinctrl-names = "default";
+		pinctrl-names = "default", "sleep";
 		pinctrl-0 = <&touch_pins>;
+		pinctrl-1 = <&touch_sleep_pins>;
+		panel = <&panel>;
 	};
 };
 
@@ -1566,6 +1568,25 @@
 
 &mt6357_vio28_reg {
 	regulator-always-on;
+};
+
+/*
+ * Vproc feeds both CPU clusters and the CCI, Vsram_proc their SRAM. The gap
+ * between the two has to stay below 350 mV; keep 87.5 mV of margin to that
+ * while they ramp, as MediaTek's driver does.
+ */
+&mt6357_vproc_reg {
+	regulator-min-microvolt = <600000>;
+	regulator-max-microvolt = <1200000>;
+	regulator-coupled-with = <&mt6357_vsram_proc_reg>;
+	regulator-coupled-max-spread = <262500>;
+};
+
+&mt6357_vsram_proc_reg {
+	regulator-min-microvolt = <850000>;
+	regulator-max-microvolt = <1200000>;
+	regulator-coupled-with = <&mt6357_vproc_reg>;
+	regulator-coupled-max-spread = <262500>;
 };
 
 &mt6357_vxo22_reg {
@@ -1955,6 +1976,19 @@
 		};
 	};
 
+	touch_sleep_pins: touch-1 {
+		irq-pins {
+			pinmux = <PINMUX_GPIO0__FUNC_GPIO0>;
+			bias-pull-down;
+			input-enable;
+		};
+
+		reset-pins {
+			pinmux = <PINMUX_GPIO174__FUNC_GPIO174>;
+			bias-disable;
+		};
+	};
+
 	typec_pins: typec-0 {
 		irq-pins {
 			pinmux = <PINMUX_GPIO12__FUNC_GPIO12>;
@@ -1984,6 +2018,11 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&uart0_pins>;
 	status = "okay";
+};
+
+/* VBUS only goes to the charger and to the USB Type-C port controller */
+&u2port0 {
+	mediatek,force-vbus;
 };
 
 /* The USB data role follows the Type-C port controller. */
