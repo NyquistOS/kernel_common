@@ -12,6 +12,7 @@
  *  possible.
  */
 
+#include <drm/drm_panel.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/gpio/consumer.h>
@@ -21,6 +22,8 @@
 #include <linux/input/touchscreen.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/pinctrl/consumer.h>
+#include <linux/pm.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
@@ -42,6 +45,11 @@ struct hynitron_ts_data {
 	struct input_dev *input_dev;
 	struct touchscreen_properties prop;
 	struct gpio_desc *reset_gpio;
+	struct regulator *vdd;
+	struct drm_panel_follower follower;
+	struct work_struct start_work;
+	bool panel_off;
+	bool running;
 };
 
 /*
@@ -79,6 +87,76 @@ static void hyn_reset_proc(struct i2c_client *client, int delay)
 	gpiod_set_value_cansleep(ts_data->reset_gpio, 0);
 	if (delay)
 		fsleep(delay * 1000);
+}
+
+/* The controller is held in reset whenever its supply is off. */
+static int hyn_power_on(struct hynitron_ts_data *ts_data)
+{
+	int err;
+
+	err = regulator_enable(ts_data->vdd);
+	if (err) {
+		dev_err(&ts_data->client->dev,
+			"failed to enable vdd supply: %d\n", err);
+		return err;
+	}
+
+	pinctrl_pm_select_default_state(&ts_data->client->dev);
+	hyn_reset_proc(ts_data->client, 60);
+
+	return 0;
+}
+
+static void hyn_power_off(struct hynitron_ts_data *ts_data)
+{
+	gpiod_set_value_cansleep(ts_data->reset_gpio, 1);
+	/* Do not feed the unpowered controller through its interrupt line */
+	pinctrl_pm_select_sleep_state(&ts_data->client->dev);
+	regulator_disable(ts_data->vdd);
+}
+
+/* Both are called with the mutex of the input device held */
+static int hyn_start(struct hynitron_ts_data *ts_data)
+{
+	int err;
+
+	if (ts_data->running)
+		return 0;
+
+	err = hyn_power_on(ts_data);
+	if (err)
+		return err;
+
+	ts_data->running = true;
+	enable_irq(ts_data->client->irq);
+
+	return 0;
+}
+
+static void hyn_stop(struct hynitron_ts_data *ts_data)
+{
+	if (!ts_data->running)
+		return;
+
+	disable_irq(ts_data->client->irq);
+	hyn_power_off(ts_data);
+	ts_data->running = false;
+
+	/* The controller cannot report the release of these contacts anymore */
+	input_mt_sync_frame(ts_data->input_dev);
+	input_sync(ts_data->input_dev);
+}
+
+static int hyn_input_open(struct input_dev *input_dev)
+{
+	struct hynitron_ts_data *ts_data = input_get_drvdata(input_dev);
+
+	return ts_data->panel_off ? 0 : hyn_start(ts_data);
+}
+
+static void hyn_input_close(struct input_dev *input_dev)
+{
+	hyn_stop(input_get_drvdata(input_dev));
 }
 
 static irqreturn_t hyn_interrupt_handler(int irq, void *dev_id)
@@ -379,6 +457,8 @@ static int cst3xx_input_dev_int(struct i2c_client *client)
 	ts_data->input_dev->name = "Hynitron cst3xx Touchscreen";
 	ts_data->input_dev->phys = "input/ts";
 	ts_data->input_dev->id.bustype = BUS_I2C;
+	ts_data->input_dev->open = hyn_input_open;
+	ts_data->input_dev->close = hyn_input_close;
 
 	input_set_drvdata(ts_data->input_dev, ts_data);
 
@@ -410,14 +490,72 @@ static int cst3xx_input_dev_int(struct i2c_client *client)
 		return err;
 	}
 
-	err = input_register_device(ts_data->input_dev);
-	if (err) {
-		dev_err(&client->dev,
-			"Input device registration failed: %d\n", err);
-		return err;
-	}
+	return 0;
+}
+
+/*
+ * A touchscreen on a panel is only of use, and so only powered, while the
+ * panel is on, whether or not userspace keeps the input device open. It
+ * starts next to the panel instead of delaying it.
+ */
+static void hyn_start_work(struct work_struct *work)
+{
+	struct hynitron_ts_data *ts_data = container_of(work,
+							struct hynitron_ts_data,
+							start_work);
+
+	guard(mutex)(&ts_data->input_dev->mutex);
+
+	if (!ts_data->panel_off && input_device_enabled(ts_data->input_dev))
+		hyn_start(ts_data);
+}
+
+static int hyn_panel_prepared(struct drm_panel_follower *follower)
+{
+	struct hynitron_ts_data *ts_data = container_of(follower,
+							struct hynitron_ts_data,
+							follower);
+
+	scoped_guard(mutex, &ts_data->input_dev->mutex)
+		ts_data->panel_off = false;
+	schedule_work(&ts_data->start_work);
 
 	return 0;
+}
+
+static int hyn_panel_unpreparing(struct drm_panel_follower *follower)
+{
+	struct hynitron_ts_data *ts_data = container_of(follower,
+							struct hynitron_ts_data,
+							follower);
+
+	cancel_work_sync(&ts_data->start_work);
+
+	guard(mutex)(&ts_data->input_dev->mutex);
+
+	ts_data->panel_off = true;
+	hyn_stop(ts_data);
+
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs hyn_follower_funcs = {
+	.panel_prepared = hyn_panel_prepared,
+	.panel_unpreparing = hyn_panel_unpreparing,
+};
+
+static int hyn_identify(struct hynitron_ts_data *ts_data)
+{
+	struct i2c_client *client = ts_data->client;
+	int err;
+
+	if (ts_data->chip->bootloader_enter) {
+		err = ts_data->chip->bootloader_enter(client);
+		if (err)
+			return err;
+	}
+
+	return ts_data->chip->firmware_info(client);
 }
 
 static int hyn_probe(struct i2c_client *client)
@@ -445,38 +583,88 @@ static int hyn_probe(struct i2c_client *client)
 		return err;
 	}
 
-	err = devm_regulator_get_enable(&client->dev, "vdd");
+	ts_data->vdd = devm_regulator_get(&client->dev, "vdd");
+	if (IS_ERR(ts_data->vdd))
+		return dev_err_probe(&client->dev, PTR_ERR(ts_data->vdd),
+				     "failed to get vdd supply\n");
+
+	/* Only powered to be identified here, and then while it is in use */
+	err = hyn_power_on(ts_data);
 	if (err)
-		return dev_err_probe(&client->dev, err,
-				     "failed to enable vdd supply\n");
+		return err;
 
-	hyn_reset_proc(client, 60);
-
-	if (ts_data->chip->bootloader_enter) {
-		err = ts_data->chip->bootloader_enter(client);
-		if (err < 0)
-			return err;
-	}
+	err = hyn_identify(ts_data);
+	hyn_power_off(ts_data);
+	if (err < 0)
+		return err;
 
 	err = ts_data->chip->init_input(client);
 	if (err < 0)
 		return err;
 
-	err = ts_data->chip->firmware_info(client);
-	if (err < 0)
-		return err;
-
 	err = devm_request_threaded_irq(&client->dev, client->irq,
 					NULL, hyn_interrupt_handler,
-					IRQF_ONESHOT,
+					IRQF_ONESHOT | IRQF_NO_AUTOEN,
 					"Hynitron Touch Int", client);
 	if (err) {
 		dev_err(&client->dev, "failed to request IRQ: %d\n", err);
 		return err;
 	}
 
+	if (drm_is_panel_follower(&client->dev)) {
+		ts_data->panel_off = true;
+		INIT_WORK(&ts_data->start_work, hyn_start_work);
+		ts_data->follower.funcs = &hyn_follower_funcs;
+		err = devm_drm_panel_add_follower(&client->dev,
+						  &ts_data->follower);
+		if (err)
+			return dev_err_probe(&client->dev, err,
+					     "failed to follow the panel\n");
+	}
+
+	/* The device may be opened, and so powered, from here on */
+	err = input_register_device(ts_data->input_dev);
+	if (err) {
+		dev_err(&client->dev,
+			"Input device registration failed: %d\n", err);
+		return err;
+	}
+
 	return 0;
 }
+
+static int hyn_suspend(struct device *dev)
+{
+	struct hynitron_ts_data *ts_data = dev_get_drvdata(dev);
+
+	/* the panel goes off as well */
+	if (ts_data->follower.funcs)
+		return 0;
+
+	guard(mutex)(&ts_data->input_dev->mutex);
+
+	if (input_device_enabled(ts_data->input_dev))
+		hyn_stop(ts_data);
+
+	return 0;
+}
+
+static int hyn_resume(struct device *dev)
+{
+	struct hynitron_ts_data *ts_data = dev_get_drvdata(dev);
+
+	if (ts_data->follower.funcs)
+		return 0;
+
+	guard(mutex)(&ts_data->input_dev->mutex);
+
+	if (input_device_enabled(ts_data->input_dev))
+		return hyn_start(ts_data);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(hyn_pm_ops, hyn_suspend, hyn_resume);
 
 static const struct hynitron_ts_chip_data cst3xx_data = {
 	.max_touch_num		= 5,
@@ -512,6 +700,7 @@ static struct i2c_driver hynitron_i2c_driver = {
 	.driver = {
 		.name = "Hynitron-TS",
 		.of_match_table = hyn_dt_match,
+		.pm = pm_sleep_ptr(&hyn_pm_ops),
 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.id_table = hyn_tpd_id,
