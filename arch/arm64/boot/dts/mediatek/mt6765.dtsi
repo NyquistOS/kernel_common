@@ -478,6 +478,15 @@
 			#clock-cells = <1>;
 		};
 
+		fhctl: fhctl@1000ce00 {
+			compatible = "mediatek,mt6765-fhctl";
+			reg = <0 0x1000ce00 0 0x100>;
+			clocks = <&apmixedsys CLK_APMIXED_ARMPLL>,
+				 <&apmixedsys CLK_APMIXED_ARMPLL_L>,
+				 <&apmixedsys CLK_APMIXED_CCIPLL>;
+			mediatek,hopping-ssc-percent = <0>, <0>, <0>;
+		};
+
 		pwrap: pwrap@1000d000 {
 			compatible = "mediatek,mt6765-pwrap";
 			reg = <0 0x1000d000 0 0x1000>;
@@ -1096,14 +1105,20 @@
 			reg = <0 0x18002000 0 0x1000>,
 			      <0 0x180b1000 0 0x1000>,
 			      <0 0x180c1000 0 0x1000>,
-			      <0 0x1100c000 0 0x1000>;
-			reg-names = "mcu", "top-misc-off", "top-misc-on", "btif";
-			interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>,
+			      <0 0x1100c000 0 0x1000>,
+			      <0 0x11000880 0 0x80>,
+			      <0 0x11000900 0 0x80>;
+			reg-names = "mcu", "top-misc-off", "top-misc-on", "btif",
+				    "btif-tx-dma", "btif-rx-dma";
+			interrupts = <GIC_SPI 132 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 133 IRQ_TYPE_LEVEL_LOW>,
 				     <GIC_SPI 267 IRQ_TYPE_LEVEL_LOW>,
 				     <GIC_SPI 269 IRQ_TYPE_LEVEL_LOW>;
-			interrupt-names = "btif", "bgf", "wdt";
-			clocks = <&infracfg CLK_IFR_BTIF>;
-			clock-names = "btif";
+			interrupt-names = "btif-tx-dma", "btif-rx-dma", "bgf",
+					  "wdt";
+			clocks = <&infracfg CLK_IFR_BTIF>,
+				 <&infracfg CLK_IFR_AP_DMA>;
+			clock-names = "btif", "ap-dma";
 			power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
 			resets = <&watchdog MT6765_TOPRGU_CONN_MCU_RST>;
 			reset-names = "mcu";
@@ -1132,7 +1147,8 @@
 	thermal-zones {
 		cpu-thermal {
 			polling-delay-passive = <100>;
-			polling-delay = <500>;
+			/* the controller's interrupt reports trip points */
+			polling-delay = <0>;
 			thermal-sensors = <&thermal 0>;
 
 			trips {
