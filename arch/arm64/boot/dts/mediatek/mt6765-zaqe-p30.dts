@@ -1418,7 +1418,8 @@
 	 * The battery charger, without an interrupt line. The input voltage
 	 * limit (4.6 V) and the input current cap (1.5 A) are those of the
 	 * stock firmware; below that, it follows the current the USB Type-C
-	 * port allows. Its boost converter supplies VBUS in host mode.
+	 * port allows. Its boost converter supplies VBUS in host mode. The
+	 * battery's thermistor is connected to the PMIC.
 	 */
 	charger: charger@6b {
 		compatible = "ti,bq25601";
@@ -1427,6 +1428,8 @@
 		input-current-limit-microamp = <1500000>;
 		monitored-battery = <&battery>;
 		power-supplies = <&typec>;
+		io-channels = <&battery_thermistor>;
+		io-channel-names = "temperature";
 
 		usb_otg_vbus: usb-otg-vbus {
 			regulator-name = "usb_otg_vbus";
