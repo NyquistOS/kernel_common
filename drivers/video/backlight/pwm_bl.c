@@ -215,6 +215,22 @@ int pwm_backlight_brightness_default(struct device *dev,
 	return 0;
 }
 
+/* The brightness whose duty cycle is the closest to that of a running PWM */
+static unsigned int
+pwm_backlight_running_brightness(const struct platform_pwm_backlight_data *data,
+				 const struct pwm_state *state)
+{
+	unsigned int i, duty, best = 0;
+
+	duty = pwm_get_relative_duty_cycle(state, data->levels[data->max_brightness]);
+	for (i = 1; i <= data->max_brightness; i++)
+		if (abs_diff(data->levels[i], duty) <
+		    abs_diff(data->levels[best], duty))
+			best = i;
+
+	return best;
+}
+
 static int pwm_backlight_parse_dt(struct device *dev,
 				  struct platform_pwm_backlight_data *data)
 {
@@ -444,7 +460,7 @@ static int pwm_backlight_probe(struct platform_device *pdev)
 	struct backlight_properties props;
 	struct backlight_device *bl;
 	struct pwm_bl_data *pb;
-	struct pwm_state state;
+	struct pwm_state state, boot_state;
 	unsigned int i;
 	int ret;
 
@@ -507,6 +523,7 @@ static int pwm_backlight_probe(struct platform_device *pdev)
 	dev_dbg(&pdev->dev, "got pwm for backlight\n");
 
 	/* Sync up PWM state. */
+	pwm_get_state(pb->pwm, &boot_state);
 	pwm_init_state(pb->pwm, &state);
 
 	/*
@@ -517,6 +534,12 @@ static int pwm_backlight_probe(struct platform_device *pdev)
 	 */
 	if (!state.period && (data->pwm_period_ns > 0))
 		state.period = data->pwm_period_ns;
+
+	/* Don't blank a backlight that the bootloader left on */
+	if (boot_state.enabled && boot_state.period)
+		state.duty_cycle = mul_u64_u64_div_u64(boot_state.duty_cycle,
+						       state.period,
+						       boot_state.period);
 
 	ret = pwm_apply_might_sleep(pb->pwm, &state);
 	if (ret) {
@@ -562,6 +585,11 @@ static int pwm_backlight_probe(struct platform_device *pdev)
 				      "failed to setup default brightness table\n");
 			goto err_alloc;
 		}
+
+		/* With no default from the platform, keep the current one */
+		if (state.enabled && state.duty_cycle)
+			data->dft_brightness =
+				pwm_backlight_running_brightness(data, &state);
 
 		for (i = 0; i <= data->max_brightness; i++) {
 			if (data->levels[i] > pb->scale)
