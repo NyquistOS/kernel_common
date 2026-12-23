@@ -593,7 +593,12 @@ static irqreturn_t mt6765_irq_handler(int irq, void *data)
 
 	disable_irq_nosync(irq);
 	set_bit(MT6765_IRQ_MASKED, &wmac->irq_flags);
-	tasklet_schedule(&wmac->dev->mt76.irq_tasklet);
+
+	/* mac80211 takes no frames before it resumes the device */
+	if (test_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags))
+		pm_wakeup_hard_event(wmac->pdev);
+	else
+		tasklet_schedule(&wmac->dev->mt76.irq_tasklet);
 
 	return IRQ_HANDLED;
 }
@@ -603,11 +608,9 @@ static void mt6765_irq_tasklet(struct tasklet_struct *t)
 	struct mt7615_dev *dev = from_tasklet(dev, t, mt76.irq_tasklet);
 	struct mt6765_wmac *wmac = mt6765_wmac(dev);
 
-	/* mac80211 takes no frames before it resumes the device */
-	if (test_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags)) {
-		pm_wakeup_hard_event(wmac->pdev);
+	/* the suspend set the interrupts up: leave them to the resume */
+	if (test_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags))
 		return;
-	}
 
 	/* the polls that end the wake-up schedule the tasklet again */
 	if (!mt76_connac_pm_ref(&dev->mphy, &dev->pm)) {
@@ -1101,22 +1104,54 @@ static void mt6765_leave_suspend(struct mt7615_dev *dev,
 }
 
 /*
- * The poll that received the answer to the last command may still hold the
- * WMAC: give it the time to finish.
+ * Give the WMAC to the firmware until the resume. From here on, an interrupt
+ * wakes the system up, so what the driver itself caused must be over: the
+ * polls that taking the WMAC back started, whose end unmasks their interrupt,
+ * and the interrupts for the commands that went out.
  */
 static int mt6765_suspend_fw_own(struct mt7615_dev *dev)
 {
-	unsigned long timeout = jiffies + msecs_to_jiffies(50);
-	int ret;
+	struct mt6765_wmac *wmac = mt6765_wmac(dev);
+	int i, ret;
 
-	for (;;) {
-		ret = dev->mcu_ops->set_fw_ctrl(dev);
-		if (ret || test_bit(MT76_STATE_PM, &dev->mphy.state))
-			return ret;
-		if (time_after(jiffies, timeout))
-			return -EBUSY;
-		usleep_range(500, 1000);
+	lockdep_assert_held(&wmac->lock);
+	lockdep_assert_held(&dev->mt76.mutex);
+
+	dev->pm.suspended = true;
+	cancel_delayed_work_sync(&dev->pm.ps_work);
+	cancel_work_sync(&dev->pm.wake_work);
+
+	disable_irq(wmac->irq);
+	set_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags);
+
+	/* wait for a tasklet that began before, then for what it started */
+	tasklet_disable(&dev->mt76.irq_tasklet);
+	tasklet_enable(&dev->mt76.irq_tasklet);
+	mt76_for_each_q_rx(&dev->mt76, i)
+		napi_synchronize(&dev->mt76.napi[i]);
+	napi_synchronize(&dev->mt76.tx_napi);
+	tasklet_kill(&dev->mt76.irq_tasklet);
+
+	if (test_and_clear_bit(MT6765_IRQ_MASKED, &wmac->irq_flags))
+		enable_irq(wmac->irq);
+
+	mt76_wr(dev, MT_INT_MASK_CSR,
+		dev->mt76.mmio.irqmask & ~MT_INT_TX_DONE_ALL);
+	mt76_wr(dev, MT_INT_SOURCE_CSR, MT_INT_TX_DONE_ALL);
+
+	ret = dev->mcu_ops->set_fw_ctrl(dev);
+	if (!ret && !test_bit(MT76_STATE_PM, &dev->mphy.state))
+		ret = -EBUSY;
+	if (ret) {
+		clear_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags);
+		dev->pm.suspended = false;
+		tasklet_schedule(&dev->mt76.irq_tasklet);
 	}
+
+	/* a frame that came in meanwhile interrupts now */
+	enable_irq(wmac->irq);
+
+	return ret;
 }
 
 static int mt6765_suspend(struct ieee80211_hw *hw,
@@ -1167,17 +1202,17 @@ static int mt6765_suspend(struct ieee80211_hw *hw,
 		goto err;
 	}
 
-	cancel_delayed_work_sync(&dev->pm.ps_work);
-	cancel_work_sync(&dev->pm.wake_work);
-	dev->pm.suspended = true;
-	set_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags);
-	ret = mt6765_suspend_fw_own(dev);
-	if (ret) {
-		clear_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags);
-		dev->pm.suspended = false;
-		tasklet_schedule(&dev->mt76.irq_tasklet);
+	/*
+	 * The firmware may have taken the WMAC since: get it back. The lock
+	 * keeps a CONNSYS reset from disabling the polls being waited for.
+	 */
+	mutex_lock(&wmac->lock);
+	mt7615_mutex_acquire(dev);
+	ret = wmac->hw_up ? mt6765_suspend_fw_own(dev) : -EIO;
+	mt7615_mutex_release(dev);
+	mutex_unlock(&wmac->lock);
+	if (ret)
 		goto err;
-	}
 
 	wmac->irq_wake = !enable_irq_wake(wmac->irq);
 
