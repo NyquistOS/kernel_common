@@ -84,20 +84,21 @@ static int get_target_freq_with_cpufreq(struct devfreq *devfreq,
 	unsigned long cpu, cpu_cur, cpu_min, cpu_max, cpu_percent;
 	unsigned long dev_min, dev_max;
 	unsigned long freq = 0;
-	int ret = 0;
+	int ret = -EINVAL;
 
 	for_each_online_cpu(cpu) {
 		policy = cpufreq_cpu_get(cpu);
-		if (!policy) {
-			ret = -EINVAL;
+		/* a CPU on its way down has no policy while it is still online */
+		if (!policy)
 			continue;
-		}
 
 		parent_cpu_data = get_parent_cpu_data(p_data, policy);
 		if (!parent_cpu_data) {
 			cpufreq_cpu_put(policy);
 			continue;
 		}
+
+		ret = 0;
 
 		/* Get target freq via required opps */
 		cpu_cur = parent_cpu_data->cur_freq * HZ_PER_KHZ;
