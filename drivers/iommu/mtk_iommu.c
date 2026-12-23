@@ -33,6 +33,8 @@
 #include <asm/barrier.h>
 #include <soc/mediatek/smi.h>
 
+#include "dma-iommu.h"
+
 #include <dt-bindings/memory/mtk-memory-port.h>
 
 #define REG_MMU_PT_BASE_ADDR			0x000
@@ -285,8 +287,6 @@ struct mtk_iommu_domain {
 
 	struct mtk_iommu_bank_data	*bank;
 	struct iommu_domain		domain;
-
-	struct mutex			mutex; /* Protect "data" in this structure */
 };
 
 static int mtk_iommu_bind(struct device *dev)
@@ -689,28 +689,61 @@ update_iova_region:
 
 static struct iommu_domain *mtk_iommu_domain_alloc_paging(struct device *dev)
 {
+	struct mtk_iommu_data *data = dev_iommu_priv_get(dev), *frstdata;
 	struct mtk_iommu_domain *dom;
+	int region_id, ret;
+
+	region_id = mtk_iommu_get_iova_region_id(dev, data->plat_data);
+	if (region_id < 0)
+		return ERR_PTR(region_id);
 
 	dom = kzalloc(sizeof(*dom), GFP_KERNEL);
 	if (!dom)
 		return NULL;
-	mutex_init(&dom->mutex);
 	dom->domain.pgsize_bitmap = SZ_4K | SZ_64K | SZ_1M | SZ_16M;
+
+	/*
+	 * Set the page table up already: the core maps the memory that the
+	 * firmware left the device accessing before it attaches the device.
+	 */
+	/* Data is in the frstdata in sharing pgtable case. */
+	frstdata = mtk_iommu_get_frst_data(data->hw_list);
+
+	mutex_lock(&frstdata->mutex);
+	ret = mtk_iommu_domain_finalise(dom, frstdata, region_id);
+	mutex_unlock(&frstdata->mutex);
+	if (ret) {
+		kfree(dom);
+		return ERR_PTR(ret);
+	}
+	dom->bank = &data->bank[mtk_iommu_get_bank_id(dev, data->plat_data)];
 
 	return &dom->domain;
 }
 
 static void mtk_iommu_domain_free(struct iommu_domain *domain)
 {
-	kfree(to_mtk_domain(domain));
+	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
+	struct mtk_iommu_data *data = dom->bank->parent_data, *frstdata;
+
+	frstdata = mtk_iommu_get_frst_data(data->hw_list);
+
+	/* Nothing refers to the page table of a domain that was never used */
+	mutex_lock(&frstdata->mutex);
+	if (frstdata->share_dom == dom && !dom->bank->m4u_dom) {
+		frstdata->share_dom = NULL;
+		free_io_pgtable_ops(dom->iop);
+	}
+	mutex_unlock(&frstdata->mutex);
+
+	kfree(dom);
 }
 
 static int mtk_iommu_attach_device(struct iommu_domain *domain,
 				   struct device *dev)
 {
-	struct mtk_iommu_data *data = dev_iommu_priv_get(dev), *frstdata;
+	struct mtk_iommu_data *data = dev_iommu_priv_get(dev);
 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
-	struct list_head *hw_list = data->hw_list;
 	struct device *m4udev = data->dev;
 	struct mtk_iommu_bank_data *bank;
 	unsigned int bankid;
@@ -721,22 +754,6 @@ static int mtk_iommu_attach_device(struct iommu_domain *domain,
 		return region_id;
 
 	bankid = mtk_iommu_get_bank_id(dev, data->plat_data);
-	mutex_lock(&dom->mutex);
-	if (!dom->bank) {
-		/* Data is in the frstdata in sharing pgtable case. */
-		frstdata = mtk_iommu_get_frst_data(hw_list);
-
-		mutex_lock(&frstdata->mutex);
-		ret = mtk_iommu_domain_finalise(dom, frstdata, region_id);
-		mutex_unlock(&frstdata->mutex);
-		if (ret) {
-			mutex_unlock(&dom->mutex);
-			return ret;
-		}
-		dom->bank = &data->bank[bankid];
-	}
-	mutex_unlock(&dom->mutex);
-
 	mutex_lock(&data->mutex);
 	bank = &data->bank[bankid];
 	if (!bank->m4u_dom) { /* Initialize the M4U HW for each a BANK */
@@ -1010,6 +1027,9 @@ static void mtk_iommu_get_resv_regions(struct device *dev,
 
 		list_add_tail(&region->list, head);
 	}
+
+	/* Memory that the bootloader left the device accessing */
+	iommu_dma_get_resv_regions(dev, head);
 }
 
 static const struct iommu_ops mtk_iommu_ops = {
