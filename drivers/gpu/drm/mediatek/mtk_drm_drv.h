@@ -69,6 +69,9 @@ struct mtk_drm_private {
 	struct mtk_drm_private **all_drm_private;
 };
 
+bool mtk_drm_boot_display_on(const struct device_node *display);
+void mtk_drm_boot_display_taken(void);
+
 extern struct platform_driver mtk_disp_aal_driver;
 extern struct platform_driver mtk_disp_ccorr_driver;
 extern struct platform_driver mtk_disp_color_driver;

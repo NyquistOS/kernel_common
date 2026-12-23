@@ -156,6 +156,7 @@ struct mtk_disp_ovl_data {
  * struct mtk_disp_ovl - DISP_OVL driver structure
  * @crtc: associated crtc to report vblank events to
  * @data: platform data
+ * @boot_on: running since the bootloader, holds a runtime PM reference
  */
 struct mtk_disp_ovl {
 	struct drm_crtc			*crtc;
@@ -165,6 +166,7 @@ struct mtk_disp_ovl {
 	const struct mtk_disp_ovl_data	*data;
 	void				(*vblank_cb)(void *data);
 	void				*vblank_cb_data;
+	bool				boot_on;
 };
 
 static irqreturn_t mtk_disp_ovl_irq_handler(int irq, void *dev_id)
@@ -269,6 +271,12 @@ void mtk_ovl_start(struct device *dev)
 		writel_relaxed(reg, ovl->regs + DISP_REG_OVL_DATAPATH_CON);
 	}
 	writel_relaxed(0x1, ovl->regs + DISP_REG_OVL_EN);
+
+	/* The CRTC keeps the pipeline powered from now on */
+	if (ovl->boot_on) {
+		ovl->boot_on = false;
+		pm_runtime_put(dev);
+	}
 }
 
 void mtk_ovl_stop(struct device *dev)
@@ -326,6 +334,10 @@ void mtk_ovl_config(struct device *dev, unsigned int w,
 	 */
 	mtk_ddp_write_relaxed(cmdq_pkt, OVL_COLOR_ALPHA, &ovl->cmdq_reg,
 			      ovl->regs, DISP_REG_OVL_ROI_BGCLR);
+
+	/* A reset would disturb the picture that the bootloader left */
+	if (ovl->boot_on)
+		return;
 
 	mtk_ddp_write(cmdq_pkt, 0x1, &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RST);
 	mtk_ddp_write(cmdq_pkt, 0x0, &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RST);
@@ -647,8 +659,23 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
 
 	pm_runtime_enable(dev);
 
+	/*
+	 * If the overlay is still showing the bootloader's picture, keep it
+	 * and its path to memory powered until the CRTC takes it over.
+	 */
+	if (mtk_drm_boot_display_on(NULL)) {
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0) {
+			pm_runtime_disable(dev);
+			return dev_err_probe(dev, ret, "Failed to keep the overlay on\n");
+		}
+		priv->boot_on = true;
+	}
+
 	ret = component_add(dev, &mtk_disp_ovl_component_ops);
 	if (ret) {
+		if (priv->boot_on)
+			pm_runtime_put(dev);
 		pm_runtime_disable(dev);
 		return dev_err_probe(dev, ret, "Failed to add component\n");
 	}
@@ -658,7 +685,11 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
 
 static void mtk_disp_ovl_remove(struct platform_device *pdev)
 {
+	struct mtk_disp_ovl *priv = platform_get_drvdata(pdev);
+
 	component_del(&pdev->dev, &mtk_disp_ovl_component_ops);
+	if (priv->boot_on)
+		pm_runtime_put(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 }
 

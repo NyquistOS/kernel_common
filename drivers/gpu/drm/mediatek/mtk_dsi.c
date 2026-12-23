@@ -221,6 +221,7 @@ struct mtk_dsi {
 	int refcount;
 	bool enabled;
 	bool lanes_ready;
+	bool boot_on;
 	u32 irq_data;
 	wait_queue_head_t irq_wait_queue;
 	const struct mtk_dsi_driver_data *driver_data;
@@ -673,6 +674,84 @@ static s32 mtk_dsi_switch_to_cmd_mode(struct mtk_dsi *dsi, u8 irq_flag, u32 t)
 	}
 }
 
+/*
+ * Whether the bootloader left the link streaming, for the kernel to take over.
+ * DSI_EN does not tell: an engine reset clears it, and the link still streams.
+ */
+static bool mtk_dsi_is_boot_display(struct mtk_dsi *dsi)
+{
+	return mtk_drm_boot_display_on(dsi->host.dev->of_node) &&
+	       (readl(dsi->regs + DSI_MODE_CTRL) & MODE) &&
+	       readl(dsi->regs + DSI_START);
+}
+
+/* Keep a link that the bootloader left streaming powered */
+static int mtk_dsi_boot_hold(struct mtk_dsi *dsi)
+{
+	struct device *dev = dsi->host.dev;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0)
+		return ret;
+
+	ret = clk_prepare_enable(dsi->engine_clk);
+	if (ret < 0)
+		goto err_pm_put;
+
+	ret = clk_prepare_enable(dsi->digital_clk);
+	if (ret < 0)
+		goto err_disable_engine_clk;
+
+	dsi->boot_on = true;
+
+	return 0;
+
+err_disable_engine_clk:
+	clk_disable_unprepare(dsi->engine_clk);
+err_pm_put:
+	pm_runtime_put(dev);
+	return ret;
+}
+
+static void mtk_dsi_boot_release(struct mtk_dsi *dsi)
+{
+	if (!dsi->boot_on)
+		return;
+
+	dsi->boot_on = false;
+	clk_disable_unprepare(dsi->digital_clk);
+	clk_disable_unprepare(dsi->engine_clk);
+	pm_runtime_put(dsi->host.dev);
+}
+
+/*
+ * Take over a streaming link: it is configured and powered already, and the
+ * references of mtk_dsi_boot_hold() become those of mtk_dsi_poweron().
+ */
+static int mtk_dsi_boot_takeover(struct mtk_dsi *dsi)
+{
+	int ret;
+
+	ret = clk_set_rate(dsi->hs_clk, dsi->data_rate);
+	if (ret < 0)
+		return ret;
+
+	ret = phy_power_on(dsi->phy);
+	if (ret < 0)
+		return ret;
+
+	/* The interrupt handler must not see what the bootloader left */
+	writel(0, dsi->regs + DSI_INTSTA);
+	mtk_dsi_set_interrupt_enable(dsi);
+
+	dsi->boot_on = false;
+	dsi->lanes_ready = true;
+	dsi->enabled = true;
+
+	return 0;
+}
+
 static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 {
 	struct device *dev = dsi->host.dev;
@@ -691,6 +770,15 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 
 	dsi->data_rate = DIV_ROUND_UP_ULL(dsi->vm.pixelclock * bit_per_pixel,
 					  dsi->lanes);
+
+	if (dsi->boot_on) {
+		ret = mtk_dsi_boot_takeover(dsi);
+		if (!ret)
+			return 0;
+
+		dev_warn(dev, "Failed to take over the link: %d\n", ret);
+		mtk_dsi_boot_release(dsi);
+	}
 
 	ret = pm_runtime_resume_and_get(dev);
 	if (ret < 0) {
@@ -974,6 +1062,13 @@ static int mtk_dsi_bind(struct device *dev, struct device *master, void *data)
 	if (ret)
 		return ret;
 
+	if (mtk_dsi_is_boot_display(dsi)) {
+		ret = mtk_dsi_boot_hold(dsi);
+		if (ret)
+			drm_encoder_cleanup(&dsi->encoder);
+		return ret;
+	}
+
 	return device_reset_optional(dev);
 }
 
@@ -982,6 +1077,7 @@ static void mtk_dsi_unbind(struct device *dev, struct device *master,
 {
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 
+	mtk_dsi_boot_release(dsi);
 	drm_encoder_cleanup(&dsi->encoder);
 }
 

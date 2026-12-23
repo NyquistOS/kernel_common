@@ -35,6 +35,10 @@
  * @mutex: handle to one of the ten disp_mutex streams
  * @ddp_comp_nr: number of components in ddp_comp
  * @ddp_comp: array of pointers the mtk_ddp_comp structures used by this crtc
+ * @boot_on: the bootloader left the pipeline running and it is held powered,
+ *	     until the crtc is enabled for the first time
+ * @boot_layer: the pipeline still shows the picture of the bootloader, until
+ *		the first frame replaces it
  *
  * TODO: Needs update: this header is missing a bunch of member descriptions.
  */
@@ -65,6 +69,8 @@ struct mtk_crtc {
 	struct mtk_ddp_comp		**ddp_comp;
 	unsigned int			num_conn_routes;
 	const struct mtk_drm_route	*conn_routes;
+	bool				boot_on;
+	bool				boot_layer;
 
 	/* lock for display hardware access */
 	struct mutex			hw_lock;
@@ -125,11 +131,32 @@ static void mtk_drm_finish_page_flip(struct mtk_crtc *mtk_crtc)
 	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
 }
 
+static void mtk_crtc_ddp_clk_disable(struct mtk_crtc *mtk_crtc)
+{
+	int i;
+
+	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
+		mtk_ddp_comp_clk_disable(mtk_crtc->ddp_comp[i]);
+}
+
+static void mtk_crtc_boot_release(struct mtk_crtc *mtk_crtc)
+{
+	if (!mtk_crtc->boot_on)
+		return;
+
+	mtk_crtc->boot_on = false;
+	mtk_crtc_ddp_clk_disable(mtk_crtc);
+	mtk_mutex_unprepare(mtk_crtc->mutex);
+	pm_runtime_put(mtk_crtc->base.dev->dev);
+	mtk_drm_boot_display_taken();
+}
+
 static void mtk_crtc_destroy(struct drm_crtc *crtc)
 {
 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	int i;
 
+	mtk_crtc_boot_release(mtk_crtc);
 	mtk_mutex_put(mtk_crtc->mutex);
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	if (mtk_crtc->cmdq_client.chan) {
@@ -242,12 +269,60 @@ err:
 	return ret;
 }
 
-static void mtk_crtc_ddp_clk_disable(struct mtk_crtc *mtk_crtc)
+/*
+ * Keep a pipeline that the bootloader left running powered and clocked, until
+ * the first modeset takes it over.
+ */
+static int mtk_crtc_boot_hold(struct mtk_crtc *mtk_crtc)
 {
+	struct device *dev = mtk_crtc->base.dev->dev;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0)
+		return ret;
+
+	ret = mtk_mutex_prepare(mtk_crtc->mutex);
+	if (ret < 0)
+		goto err_pm_runtime_put;
+
+	ret = mtk_crtc_ddp_clk_enable(mtk_crtc);
+	if (ret < 0)
+		goto err_mutex_unprepare;
+
+	mtk_crtc->boot_on = true;
+	mtk_crtc->boot_layer = true;
+
+	return 0;
+
+err_mutex_unprepare:
+	mtk_mutex_unprepare(mtk_crtc->mutex);
+err_pm_runtime_put:
+	pm_runtime_put(dev);
+	return ret;
+}
+
+/* Replace the picture of the bootloader once there is a frame to show */
+static void mtk_crtc_replace_boot_layer(struct mtk_crtc *mtk_crtc)
+{
+	struct mtk_plane_state *plane_state;
+	bool has_frame = false;
 	int i;
 
-	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
-		mtk_ddp_comp_clk_disable(mtk_crtc->ddp_comp[i]);
+	for (i = 0; i < mtk_crtc->layer_nr; i++) {
+		plane_state = to_mtk_plane_state(mtk_crtc->planes[i].state);
+		has_frame |= plane_state->pending.enable;
+	}
+
+	if (!has_frame)
+		return;
+
+	/* The bootloader may have used any layer: configure them all */
+	for (i = 0; i < mtk_crtc->layer_nr; i++) {
+		plane_state = to_mtk_plane_state(mtk_crtc->planes[i].state);
+		plane_state->pending.dirty = true;
+	}
+	mtk_crtc->boot_layer = false;
 }
 
 static
@@ -421,6 +496,9 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 
 		/* should not enable layer before crtc enabled */
 		plane_state->pending.enable = false;
+		if (mtk_crtc->boot_layer)
+			continue;
+
 		comp = mtk_ddp_comp_for_plane(crtc, plane, &local_layer);
 		if (comp)
 			mtk_ddp_comp_layer_config(comp, local_layer,
@@ -493,7 +571,7 @@ static void mtk_crtc_ddp_config(struct drm_crtc *crtc,
 	 * working registers in atomic_commit and let the hardware command
 	 * queue update module registers on vblank.
 	 */
-	if (state->pending_config) {
+	if (state->pending_config && !mtk_crtc->boot_layer) {
 		mtk_ddp_comp_config(comp, state->pending_width,
 				    state->pending_height,
 				    state->pending_vrefresh, 0,
@@ -572,7 +650,10 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 	if (needs_vblank)
 		mtk_crtc->pending_needs_vblank = true;
 
-	for (i = 0; i < mtk_crtc->layer_nr; i++) {
+	if (mtk_crtc->boot_layer)
+		mtk_crtc_replace_boot_layer(mtk_crtc);
+
+	for (i = 0; i < mtk_crtc->layer_nr && !mtk_crtc->boot_layer; i++) {
 		struct drm_plane *plane = &mtk_crtc->planes[i];
 		struct mtk_plane_state *plane_state;
 
@@ -793,6 +874,8 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
 		return;
 	}
 
+	mtk_crtc_boot_release(mtk_crtc);
+
 	drm_crtc_vblank_on(crtc);
 	mtk_crtc->enabled = true;
 }
@@ -807,6 +890,8 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
 	DRM_DEBUG_DRIVER("%s %d\n", __func__, crtc->base.id);
 	if (!mtk_crtc->enabled)
 		return;
+
+	mtk_crtc->boot_layer = false;
 
 	/* Set all pending plane state to disabled */
 	for (i = 0; i < mtk_crtc->layer_nr; i++) {
@@ -1181,6 +1266,10 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 
 		/* increase ddp_comp_nr at the end of mtk_crtc_create */
 		mtk_crtc->ddp_comp_nr++;
+	} else if (mtk_drm_boot_display_on(mtk_crtc->ddp_comp[path_len - 1]->dev->of_node)) {
+		ret = mtk_crtc_boot_hold(mtk_crtc);
+		if (ret)
+			dev_warn(dev, "Failed to keep the display on: %d\n", ret);
 	}
 
 	return 0;

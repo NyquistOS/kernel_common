@@ -733,6 +733,39 @@ static const struct component_master_ops mtk_drm_ops = {
 	.unbind		= mtk_drm_unbind,
 };
 
+static bool mtk_drm_boot_display_gone;
+
+/**
+ * mtk_drm_boot_display_on - whether the bootloader's display is still on
+ * @display: the output it uses, or NULL for any
+ *
+ * A bootloader can leave its picture on the display for the kernel to take
+ * over. It describes it with a simple-framebuffer node, whose display property
+ * points to the output device.
+ */
+bool mtk_drm_boot_display_on(const struct device_node *display)
+{
+	struct device_node *fb, *node;
+	bool on;
+
+	if (mtk_drm_boot_display_gone)
+		return false;
+
+	fb = of_get_compatible_child(of_chosen, "simple-framebuffer");
+	node = of_parse_phandle(fb, "display", 0);
+	on = node && of_device_is_available(fb) && (!display || node == display);
+	of_node_put(node);
+	of_node_put(fb);
+
+	return on;
+}
+
+/* The bootloader's display was taken over: what is probed later starts afresh */
+void mtk_drm_boot_display_taken(void)
+{
+	mtk_drm_boot_display_gone = true;
+}
+
 static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
 	{ .compatible = "mediatek,mt8167-disp-aal",
 	  .data = (void *)MTK_DISP_AAL},
