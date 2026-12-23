@@ -68,6 +68,16 @@ properties:
       Interrupt sends an active low, 256 μs pulse to host to report the charger
       device status and faults.
 
+  io-channels:
+    maxItems: 1
+    description: |
+      Temperature of the battery, where its thermistor is not connected to the
+      charger. The battery is then charged only within the alert-celsius
+      limits of the monitored battery.
+
+  io-channel-names:
+    const: temperature
+
   ti,no-thermistor:
     type: boolean
     description: Indicates that no thermistor is connected to the TS pin
@@ -84,6 +94,9 @@ required:
   - compatible
   - reg
   - monitored-battery
+
+dependencies:
+  io-channels: [ io-channel-names ]
 
 allOf:
   - $ref: power-supply.yaml#
