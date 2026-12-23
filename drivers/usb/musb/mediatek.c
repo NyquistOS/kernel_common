@@ -55,6 +55,7 @@ struct mtk_glue {
 	struct regulator *vusb33;
 	enum usb_role role;
 	struct usb_role_switch *role_sw;
+	bool intr_on;	/* by the MUSB core */
 	struct musb_platform_ops ops;
 };
 
@@ -314,6 +315,25 @@ static int mtk_musb_set_mode(struct musb *musb, u8 mode)
 	return 0;
 }
 
+/*
+ * A bus reset puts the core's own interrupt enables back to their defaults.
+ * Only this mask keeps the controller quiet while the core has it disabled.
+ */
+static void mtk_musb_set_l1_intr(struct musb *musb)
+{
+	struct mtk_glue *glue = dev_get_drvdata(musb->controller->parent);
+	u32 mask = 0;
+
+	if (glue->intr_on) {
+		mask = TX_INT_STATUS | RX_INT_STATUS | USBCOM_INT_STATUS |
+		       DMA_INT_STATUS;
+		if (musb->ops->quirks & MUSB_MTK_QMU)
+			mask |= QMU_INT_STATUS;
+	}
+
+	musb_writel(musb->mregs, USB_L1INTM, mask);
+}
+
 /* The glue's own registers, which the MUSB core does not restore */
 static void mtk_musb_setup(struct musb *musb)
 {
@@ -325,9 +345,23 @@ static void mtk_musb_setup(struct musb *musb)
 	musb_writel(musb->mregs, MUSB_HSDMA_INTR,
 		    DMA_INTR_STATUS_MSK | DMA_INTR_UNMASK_SET_MSK);
 #endif
-	musb_writel(musb->mregs, USB_L1INTM, TX_INT_STATUS | RX_INT_STATUS |
-		    USBCOM_INT_STATUS | DMA_INT_STATUS |
-		    (musb->ops->quirks & MUSB_MTK_QMU ? QMU_INT_STATUS : 0));
+	mtk_musb_set_l1_intr(musb);
+}
+
+static void mtk_musb_enable(struct musb *musb)
+{
+	struct mtk_glue *glue = dev_get_drvdata(musb->controller->parent);
+
+	glue->intr_on = true;
+	mtk_musb_set_l1_intr(musb);
+}
+
+static void mtk_musb_disable(struct musb *musb)
+{
+	struct mtk_glue *glue = dev_get_drvdata(musb->controller->parent);
+
+	glue->intr_on = false;
+	mtk_musb_set_l1_intr(musb);
 }
 
 /*
@@ -447,6 +481,8 @@ static const struct musb_platform_ops mtk_musb_ops = {
 	.get_toggle = mtk_musb_get_toggle,
 	.set_toggle = mtk_musb_set_toggle,
 	.exit = mtk_musb_exit,
+	.enable = mtk_musb_enable,
+	.disable = mtk_musb_disable,
 #ifdef CONFIG_USB_INVENTRA_DMA
 	.dma_init = musbhs_dma_controller_create_noirq,
 	.dma_exit = musbhs_dma_controller_destroy,

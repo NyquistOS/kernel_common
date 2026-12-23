@@ -2814,8 +2814,19 @@ static int musb_suspend(struct device *dev)
 		return ret;
 	}
 
+	/* userspace is frozen: the pull-up is not switched again from here on */
+	if (musb->gadget_driver)
+		flush_delayed_work(&musb->gadget_work);
+
 	musb_platform_disable(musb);
+
+	spin_lock_irqsave(&musb->lock, flags);
 	musb_disable_interrupts(musb);
+	/* the link does not survive, and no interrupt tells the gadget driver */
+	if (musb->gadget_driver && !is_host_active(musb) &&
+	    musb->g.speed != USB_SPEED_UNKNOWN)
+		musb_g_disconnect(musb);
+	spin_unlock_irqrestore(&musb->lock, flags);
 
 	musb->flush_irq_work = true;
 	while (flush_delayed_work(&musb->irq_work))
@@ -2829,15 +2840,19 @@ static int musb_suspend(struct device *dev)
 
 	spin_lock_irqsave(&musb->lock, flags);
 
-	if (is_peripheral_active(musb)) {
-		/* FIXME force disconnect unless we know USB will wake
-		 * the system up quickly enough to respond ...
-		 */
-	} else if (is_host_active(musb)) {
-		/* we know all the children are suspended; sometimes
-		 * they will even be wakeup-enabled.
-		 */
-	}
+	/*
+	 * Leave the bus before the registers are saved: a host that is still
+	 * there would configure the gadget, and the resume would write the old
+	 * registers over those of the endpoints that this enables. This comes
+	 * last, as a write to DEVCTL may turn the pull-up on again.
+	 *
+	 * As a host, we know all the children are suspended; sometimes they
+	 * will even be wakeup-enabled.
+	 */
+	if (musb->gadget_driver && !is_host_active(musb))
+		musb_writeb(musb->mregs, MUSB_POWER,
+			    musb_readb(musb->mregs, MUSB_POWER) &
+			    ~MUSB_POWER_SOFTCONN);
 
 	musb_save_context(musb);
 
@@ -2863,6 +2878,8 @@ static int musb_resume(struct device *dev)
 	 * unconditionally.
 	 */
 
+	spin_lock_irqsave(&musb->lock, flags);
+
 	musb_restore_context(musb);
 
 	devctl = musb_readb(musb->mregs, MUSB_DEVCTL);
@@ -2870,6 +2887,9 @@ static int musb_resume(struct device *dev)
 	if ((devctl & mask) != (musb->context.devctl & mask))
 		musb->port1_status = 0;
 
+	/* drop what the controller latched while the pull-up was off */
+	if (musb->gadget_driver && !is_host_active(musb))
+		musb_disable_interrupts(musb);
 	musb_enable_interrupts(musb);
 	musb_platform_enable(musb);
 
@@ -2880,7 +2900,12 @@ static int musb_resume(struct device *dev)
 		musb_writeb(musb->mregs, MUSB_DEVCTL, devctl);
 	}
 
-	spin_lock_irqsave(&musb->lock, flags);
+	/* back on the bus, now that everything is set up for it */
+	if (musb->gadget_driver && musb->softconnect)
+		musb_writeb(musb->mregs, MUSB_POWER,
+			    musb_readb(musb->mregs, MUSB_POWER) |
+			    MUSB_POWER_SOFTCONN);
+
 	error = musb_run_resume_work(musb);
 	if (error)
 		dev_err(musb->controller, "resume work failed with %i\n",
