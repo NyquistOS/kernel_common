@@ -1100,6 +1100,25 @@ static void mt6765_leave_suspend(struct mt7615_dev *dev,
 	mt76_wr(dev, MT_WF_RFCR(0), wmac->rfcr);
 }
 
+/*
+ * The poll that received the answer to the last command may still hold the
+ * WMAC: give it the time to finish.
+ */
+static int mt6765_suspend_fw_own(struct mt7615_dev *dev)
+{
+	unsigned long timeout = jiffies + msecs_to_jiffies(50);
+	int ret;
+
+	for (;;) {
+		ret = dev->mcu_ops->set_fw_ctrl(dev);
+		if (ret || test_bit(MT76_STATE_PM, &dev->mphy.state))
+			return ret;
+		if (time_after(jiffies, timeout))
+			return -EBUSY;
+		usleep_range(500, 1000);
+	}
+}
+
 static int mt6765_suspend(struct ieee80211_hw *hw,
 			  struct cfg80211_wowlan *wowlan)
 {
@@ -1152,9 +1171,7 @@ static int mt6765_suspend(struct ieee80211_hw *hw,
 	cancel_work_sync(&dev->pm.wake_work);
 	dev->pm.suspended = true;
 	set_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags);
-	ret = dev->mcu_ops->set_fw_ctrl(dev);
-	if (!ret && !test_bit(MT76_STATE_PM, &mphy->state))
-		ret = -EBUSY;
+	ret = mt6765_suspend_fw_own(dev);
 	if (ret) {
 		clear_bit(MT6765_IRQ_WAKEUP, &wmac->irq_flags);
 		dev->pm.suspended = false;
