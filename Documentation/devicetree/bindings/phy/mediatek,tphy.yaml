@@ -247,6 +247,12 @@ patternProperties:
           Specify the flag to enable BC1.2 if support it
         type: boolean
 
+      mediatek,force-vbus:
+        description:
+          VBUS is not routed to the PHY. Force the signals of a valid session
+          while the port is in device mode, as the PHY cannot detect one.
+        type: boolean
+
       mediatek,force-mode:
         description:
           The force mode is used to manually switch the shared phy mode between
