@@ -2,13 +2,18 @@
 // BQ256XX Battery Charger Driver
 // Copyright (C) 2020 Texas Instruments Incorporated - http://www.ti.com/
 
+#include <linux/alarmtimer.h>
+#include <linux/cleanup.h>
 #include <linux/err.h>
 #include <linux/i2c.h>
+#include <linux/iio/consumer.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/gpio/consumer.h>
+#include <linux/pm.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
@@ -18,6 +23,8 @@
 #include <linux/moduleparam.h>
 #include <linux/slab.h>
 #include <linux/acpi.h>
+#include <linux/units.h>
+#include <linux/workqueue.h>
 
 #define BQ256XX_MANUFACTURER "Texas Instruments"
 
@@ -155,6 +162,14 @@
 #define BQ256XX_BOOST_LIM	BIT(7)
 #define BQ256XX_BOOSTV_MASK	GENMASK(5, 4)
 
+/*
+ * How often the battery temperature is checked on external power, awake and
+ * asleep, and how far back within its limits it must be to charge again.
+ */
+#define BQ256XX_TEMP_POLL_MS		(10 * MSEC_PER_SEC)
+#define BQ256XX_TEMP_SLEEP_POLL_MS	(60 * MSEC_PER_SEC)
+#define BQ256XX_TEMP_HYST_mC		(3 * MILLIDEGREE_PER_DEGREE)
+
 /**
  * struct bq256xx_init_data -
  * @ichg: fast charge current
@@ -232,6 +247,14 @@ enum bq256xx_id {
  * @chip_info: device variant information
  * @state: device status and faults
  * @watchdog_timer: watchdog timer value in milliseconds
+ *
+ * @temp: battery temperature channel, if the host has to watch it
+ * @temp_min: temperature under which the battery must not be charged, in mC
+ * @temp_max: temperature above which the battery must not be charged, in mC
+ * @temp_work: battery temperature check
+ * @temp_alarm: wakes the system up for a check during a system sleep
+ * @temp_health: health of the battery, by its temperature
+ * @charge_disabled: whether userspace has disabled charging
  */
 struct bq256xx_device {
 	struct i2c_client *client;
@@ -253,6 +276,14 @@ struct bq256xx_device {
 	const struct bq256xx_chip_info *chip_info;
 	struct bq256xx_state state;
 	int watchdog_timer;
+
+	struct iio_channel *temp;
+	int temp_min;
+	int temp_max;
+	struct delayed_work temp_work;
+	struct alarm temp_alarm;
+	int temp_health;
+	bool charge_disabled;
 };
 
 /**
@@ -479,9 +510,109 @@ static int bq256xx_set_charge_type(struct bq256xx_device *bq, int type)
 		return -EINVAL;
 	}
 
-	return regmap_update_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
+	/*
+	 * The chip keeps the setting through a reboot, and drops it when its
+	 * watchdog expires: always write it, whatever the cache says.
+	 */
+	return regmap_write_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
 				BQ256XX_CHG_CONFIG_MASK,
 				(chg_config ? 1 : 0) << BQ256XX_CHG_CONFIG_BIT_SHIFT);
+}
+
+/*
+ * Charge only within the temperature limits of the battery, and only as long
+ * as its temperature is known. Return whether the battery's health changed.
+ */
+static bool bq256xx_check_temp(struct bq256xx_device *bq)
+{
+	int hyst, temp, type, health = POWER_SUPPLY_HEALTH_GOOD;
+	int ret;
+
+	guard(mutex)(&bq->lock);
+
+	ret = iio_read_channel_processed(bq->temp, &temp);
+	if (ret < 0) {
+		dev_err_ratelimited(bq->dev,
+				    "Failed to read the battery temperature: %d\n",
+				    ret);
+		health = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+	} else {
+		hyst = bq->temp_health == POWER_SUPPLY_HEALTH_OVERHEAT ?
+		       BQ256XX_TEMP_HYST_mC : 0;
+		if (temp > bq->temp_max - hyst)
+			health = POWER_SUPPLY_HEALTH_OVERHEAT;
+
+		hyst = bq->temp_health == POWER_SUPPLY_HEALTH_COLD ?
+		       BQ256XX_TEMP_HYST_mC : 0;
+		if (temp < bq->temp_min + hyst)
+			health = POWER_SUPPLY_HEALTH_COLD;
+	}
+
+	type = health == POWER_SUPPLY_HEALTH_GOOD && !bq->charge_disabled ?
+	       POWER_SUPPLY_CHARGE_TYPE_FAST : POWER_SUPPLY_CHARGE_TYPE_NONE;
+	ret = bq->chip_info->bq256xx_set_charge_type(bq, type);
+	if (ret)
+		dev_err_ratelimited(bq->dev,
+				    "Failed to switch charging: %d\n", ret);
+
+	if (health == bq->temp_health)
+		return false;
+
+	if (health == POWER_SUPPLY_HEALTH_GOOD)
+		dev_info(bq->dev, "Battery at %d mC, charging allowed\n", temp);
+	else if (health != POWER_SUPPLY_HEALTH_UNSPEC_FAILURE)
+		dev_warn(bq->dev, "Battery at %d mC, charging stopped\n", temp);
+
+	bq->temp_health = health;
+
+	return true;
+}
+
+/* Whether there may be external power to charge from */
+static bool bq256xx_may_charge(struct bq256xx_device *bq)
+{
+	struct bq256xx_state state;
+
+	/* Without a known supplier, this is an error */
+	if (power_supply_am_i_supplied(bq->charger))
+		return true;
+
+	if (bq256xx_get_state(bq, &state))
+		return true;
+
+	return state.vbus_stat != BQ256XX_VBUS_STAT_NO_INPUT &&
+	       state.vbus_stat != BQ256XX_VBUS_STAT_USB_OTG;
+}
+
+static void bq256xx_temp_work(struct work_struct *work)
+{
+	struct bq256xx_device *bq = container_of(work, struct bq256xx_device,
+						 temp_work.work);
+
+	if (bq256xx_check_temp(bq))
+		power_supply_changed(bq->charger);
+
+	/* Until there is power again, there is nothing to stop */
+	if (bq256xx_may_charge(bq))
+		mod_delayed_work(system_freezable_wq, &bq->temp_work,
+				 msecs_to_jiffies(BQ256XX_TEMP_POLL_MS));
+}
+
+static void bq256xx_temp_alarm(struct alarm *alarm, ktime_t now)
+{
+	struct bq256xx_device *bq = container_of(alarm, struct bq256xx_device,
+						 temp_alarm);
+
+	/* The check is done on resume */
+	pm_wakeup_hard_event(bq->dev);
+}
+
+static void bq256xx_stop_temp(void *data)
+{
+	struct bq256xx_device *bq = data;
+
+	disable_delayed_work_sync(&bq->temp_work);
+	alarm_cancel(&bq->temp_alarm);
 }
 
 static int bq256xx_get_ichg_curr(struct bq256xx_device *bq)
@@ -957,7 +1088,18 @@ static int bq256xx_set_charger_property(struct power_supply *psy,
 		break;
 
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
-		ret = bq->chip_info->bq256xx_set_charge_type(bq, val->intval);
+		scoped_guard(mutex, &bq->lock) {
+			/* The battery temperature has the last word */
+			if (val->intval != POWER_SUPPLY_CHARGE_TYPE_NONE &&
+			    bq->temp_health != POWER_SUPPLY_HEALTH_GOOD)
+				return -EBUSY;
+
+			ret = bq->chip_info->bq256xx_set_charge_type(bq,
+								     val->intval);
+			if (!ret)
+				bq->charge_disabled = val->intval ==
+						POWER_SUPPLY_CHARGE_TYPE_NONE;
+		}
 		if (ret)
 			return ret;
 		break;
@@ -998,10 +1140,12 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 {
 	struct bq256xx_device *bq = power_supply_get_drvdata(psy);
 	struct bq256xx_state state;
+	int temp_health;
 	int ret = 0;
 
 	mutex_lock(&bq->lock);
 	ret = bq256xx_get_state(bq, &state);
+	temp_health = bq->temp_health;
 	mutex_unlock(&bq->lock);
 	if (ret)
 		return ret;
@@ -1026,6 +1170,9 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 				POWER_SUPPLY_HEALTH_WATCHDOG_TIMER_EXPIRE;
 		} else if (state.bat_fault) {
 			val->intval = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+		} else if (state.online &&
+			   temp_health != POWER_SUPPLY_HEALTH_GOOD) {
+			val->intval = temp_health;
 		} else {
 			switch (state.chrg_stat) {
 			case BQ256XX_CHRG_FAULT_INPUT:
@@ -1263,6 +1410,9 @@ static void bq256xx_external_power_changed(struct power_supply *psy)
 	union power_supply_propval val;
 	int iindpm;
 	int ret;
+
+	if (bq->temp)
+		mod_delayed_work(system_freezable_wq, &bq->temp_work, 0);
 
 	ret = power_supply_get_property_from_supplier(psy,
 						      POWER_SUPPLY_PROP_CURRENT_MAX,
@@ -1717,6 +1867,13 @@ static int bq256xx_hw_init(struct bq256xx_device *bq)
 
 		bq->init_data.vbatreg_max =
 			bat_info->constant_charge_voltage_max_uv;
+
+		if (bat_info->temp_alert_min != INT_MIN)
+			bq->temp_min = bat_info->temp_alert_min *
+				       MILLIDEGREE_PER_DEGREE;
+		if (bat_info->temp_alert_max != INT_MAX)
+			bq->temp_max = bat_info->temp_alert_max *
+				       MILLIDEGREE_PER_DEGREE;
 	}
 
 	ret = bq->chip_info->bq256xx_set_vindpm(bq, bq->init_data.vindpm);
@@ -1792,6 +1949,28 @@ static int bq256xx_parse_dt(struct bq256xx_device *bq,
 	return 0;
 }
 
+static int bq256xx_temp_init(struct bq256xx_device *bq)
+{
+	bq->temp_health = POWER_SUPPLY_HEALTH_GOOD;
+	bq->temp_min = INT_MIN;
+	bq->temp_max = INT_MAX;
+
+	if (!device_property_present(bq->dev, "io-channels"))
+		return 0;
+
+	bq->temp = devm_iio_channel_get(bq->dev, "temperature");
+	if (IS_ERR(bq->temp))
+		return dev_err_probe(bq->dev, PTR_ERR(bq->temp),
+				     "Failed to get the temperature channel\n");
+
+	/* The supplier may change before the chip is set up */
+	INIT_DELAYED_WORK(&bq->temp_work, bq256xx_temp_work);
+	disable_delayed_work(&bq->temp_work);
+	alarm_init(&bq->temp_alarm, ALARM_BOOTTIME, bq256xx_temp_alarm);
+
+	return devm_device_init_wakeup(bq->dev);
+}
+
 static int bq256xx_probe(struct i2c_client *client)
 {
 	const struct i2c_device_id *id = i2c_client_get_device_id(client);
@@ -1835,6 +2014,10 @@ static int bq256xx_probe(struct i2c_client *client)
 		return ret;
 	}
 
+	ret = bq256xx_temp_init(bq);
+	if (ret)
+		return ret;
+
 	ret = devm_add_action_or_reset(dev, bq256xx_charger_reset, bq);
 	if (ret)
 		return ret;
@@ -1876,11 +2059,58 @@ static int bq256xx_probe(struct i2c_client *client)
 		return ret;
 	}
 
+	if (bq->temp) {
+		ret = devm_add_action_or_reset(dev, bq256xx_stop_temp, bq);
+		if (ret)
+			return ret;
+
+		bq256xx_check_temp(bq);
+		enable_delayed_work(&bq->temp_work);
+	}
+
 	/* The supplier may have set its current before the chip was set up */
 	bq256xx_external_power_changed(bq->charger);
 
 	return ret;
 }
+
+static int bq256xx_suspend(struct device *dev)
+{
+	struct bq256xx_device *bq = dev_get_drvdata(dev);
+
+	if (!bq->temp)
+		return 0;
+
+	cancel_delayed_work_sync(&bq->temp_work);
+
+	if (bq256xx_may_charge(bq))
+		alarm_start_relative(&bq->temp_alarm,
+				     ms_to_ktime(BQ256XX_TEMP_SLEEP_POLL_MS));
+
+	return 0;
+}
+
+static int bq256xx_resume(struct device *dev)
+{
+	struct bq256xx_device *bq = dev_get_drvdata(dev);
+
+	if (!bq->temp)
+		return 0;
+
+	alarm_cancel(&bq->temp_alarm);
+
+	/* Check now: the system may go back to sleep before the work runs */
+	if (bq256xx_may_charge(bq) && bq256xx_check_temp(bq))
+		power_supply_changed(bq->charger);
+
+	mod_delayed_work(system_freezable_wq, &bq->temp_work,
+			 msecs_to_jiffies(BQ256XX_TEMP_POLL_MS));
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(bq256xx_pm_ops, bq256xx_suspend,
+				bq256xx_resume);
 
 static const struct i2c_device_id bq256xx_i2c_ids[] = {
 	{ "bq25600", (kernel_ulong_t)&bq256xx_chip_info_tbl[BQ25600] },
@@ -1923,6 +2153,7 @@ static struct i2c_driver bq256xx_driver = {
 		.name = "bq256xx-charger",
 		.of_match_table = bq256xx_of_match,
 		.acpi_match_table = bq256xx_acpi_match,
+		.pm = pm_sleep_ptr(&bq256xx_pm_ops),
 	},
 	.probe = bq256xx_probe,
 	.id_table = bq256xx_i2c_ids,
