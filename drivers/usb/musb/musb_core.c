@@ -2661,6 +2661,53 @@ static void musb_remove(struct platform_device *pdev)
 
 #ifdef	CONFIG_PM
 
+/*
+ * A bus reset sets the index register back to endpoint 0, at any moment and
+ * whether or not interrupts are off. The FIFO registers have no address of
+ * their own, so an access that a reset got in between reached those of
+ * endpoint 0, which are fixed: the index still being there afterwards tells
+ * that none did.
+ */
+#define MUSB_INDEX_TRIES	10
+
+static void musb_save_fifo(struct musb *musb, int i)
+{
+	struct musb_csr_regs *regs = &musb->context.index_regs[i];
+	void __iomem *mbase = musb->mregs;
+	int tries = MUSB_INDEX_TRIES;
+
+	do {
+		musb_writeb(mbase, MUSB_INDEX, i);
+		regs->txfifoadd = musb_readw(mbase, MUSB_TXFIFOADD);
+		regs->rxfifoadd = musb_readw(mbase, MUSB_RXFIFOADD);
+		regs->txfifosz = musb_readb(mbase, MUSB_TXFIFOSZ);
+		regs->rxfifosz = musb_readb(mbase, MUSB_RXFIFOSZ);
+		if (musb_readb(mbase, MUSB_INDEX) == i)
+			return;
+	} while (--tries);
+
+	dev_err(musb->controller, "failed to save the FIFO setup of ep%d\n", i);
+}
+
+static void musb_restore_fifo(struct musb *musb, int i)
+{
+	struct musb_csr_regs *regs = &musb->context.index_regs[i];
+	void __iomem *mbase = musb->mregs;
+	int tries = MUSB_INDEX_TRIES;
+
+	do {
+		musb_writeb(mbase, MUSB_INDEX, i);
+		musb_writeb(mbase, MUSB_TXFIFOSZ, regs->txfifosz);
+		musb_writeb(mbase, MUSB_RXFIFOSZ, regs->rxfifosz);
+		musb_writew(mbase, MUSB_TXFIFOADD, regs->txfifoadd);
+		musb_writew(mbase, MUSB_RXFIFOADD, regs->rxfifoadd);
+		if (musb_readb(mbase, MUSB_INDEX) == i)
+			return;
+	} while (--tries);
+
+	dev_err(musb->controller, "failed to restore the FIFO setup of ep%d\n", i);
+}
+
 static void musb_save_context(struct musb *musb)
 {
 	int i;
@@ -2690,16 +2737,8 @@ static void musb_save_context(struct musb *musb)
 		musb->context.index_regs[i].rxcsr =
 			musb_readw(epio, MUSB_RXCSR);
 
-		if (musb->dyn_fifo) {
-			musb->context.index_regs[i].txfifoadd =
-					musb_readw(musb_base, MUSB_TXFIFOADD);
-			musb->context.index_regs[i].rxfifoadd =
-					musb_readw(musb_base, MUSB_RXFIFOADD);
-			musb->context.index_regs[i].txfifosz =
-					musb_readb(musb_base, MUSB_TXFIFOSZ);
-			musb->context.index_regs[i].rxfifosz =
-					musb_readb(musb_base, MUSB_RXFIFOSZ);
-		}
+		if (musb->dyn_fifo)
+			musb_save_fifo(musb, i);
 
 		musb->context.index_regs[i].txtype =
 			musb_readb(epio, MUSB_TXTYPE);
@@ -2765,16 +2804,8 @@ static void musb_restore_context(struct musb *musb)
 		musb_writew(epio, MUSB_RXCSR,
 			musb->context.index_regs[i].rxcsr);
 
-		if (musb->dyn_fifo) {
-			musb_writeb(musb_base, MUSB_TXFIFOSZ,
-				musb->context.index_regs[i].txfifosz);
-			musb_writeb(musb_base, MUSB_RXFIFOSZ,
-				musb->context.index_regs[i].rxfifosz);
-			musb_writew(musb_base, MUSB_TXFIFOADD,
-				musb->context.index_regs[i].txfifoadd);
-			musb_writew(musb_base, MUSB_RXFIFOADD,
-				musb->context.index_regs[i].rxfifoadd);
-		}
+		if (musb->dyn_fifo)
+			musb_restore_fifo(musb, i);
 
 		musb_writeb(epio, MUSB_TXTYPE,
 				musb->context.index_regs[i].txtype);
@@ -2921,9 +2952,13 @@ static int musb_resume(struct device *dev)
 static int musb_runtime_suspend(struct device *dev)
 {
 	struct musb	*musb = dev_to_musb(dev);
+	unsigned long	flags;
 
+	/* the interrupt handler selects endpoints as well */
+	spin_lock_irqsave(&musb->lock, flags);
 	musb_save_context(musb);
 	musb->is_runtime_suspended = 1;
+	spin_unlock_irqrestore(&musb->lock, flags);
 
 	return 0;
 }
@@ -2946,9 +2981,8 @@ static int musb_runtime_resume(struct device *dev)
 	if (!musb->is_initialized)
 		return 0;
 
-	musb_restore_context(musb);
-
 	spin_lock_irqsave(&musb->lock, flags);
+	musb_restore_context(musb);
 	error = musb_run_resume_work(musb);
 	if (error)
 		dev_err(musb->controller, "resume work failed with %i\n",
