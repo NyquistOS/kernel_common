@@ -496,7 +496,6 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 
 	mtk_wdt_init(&mtk_wdt->wdt_dev);
 
-	watchdog_stop_on_reboot(&mtk_wdt->wdt_dev);
 	err = devm_watchdog_register_device(dev, &mtk_wdt->wdt_dev);
 	if (unlikely(err))
 		return err;
@@ -526,6 +525,7 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/* Stop as late and start as early as possible: a sleep transition may hang */
 static int mtk_wdt_suspend(struct device *dev)
 {
 	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
@@ -565,8 +565,9 @@ static const struct of_device_id mtk_wdt_dt_ids[] = {
 };
 MODULE_DEVICE_TABLE(of, mtk_wdt_dt_ids);
 
-static DEFINE_SIMPLE_DEV_PM_OPS(mtk_wdt_pm_ops,
-				mtk_wdt_suspend, mtk_wdt_resume);
+static const struct dev_pm_ops mtk_wdt_pm_ops = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(mtk_wdt_suspend, mtk_wdt_resume)
+};
 
 static struct platform_driver mtk_wdt_driver = {
 	.probe		= mtk_wdt_probe,
