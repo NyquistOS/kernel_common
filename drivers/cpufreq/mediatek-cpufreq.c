@@ -24,6 +24,7 @@ struct mtk_cpufreq_platform_data {
 	int sram_min_volt;
 	int sram_max_volt;
 	bool ccifreq_supported;
+	bool pll_hopping;	/* the PLLs glide to their new rate */
 };
 
 /*
@@ -36,6 +37,10 @@ struct mtk_cpufreq_platform_data {
  * When scaling the clock frequency of a CPU clock domain, the clock source
  * needs to be switched to another stable PLL clock temporarily until
  * the original PLL becomes stable at target frequency.
+ *
+ * A PLL with frequency hopping glides to its new rate and never runs faster
+ * than the higher of the two. The CPUs stay on it then: stopping a whole
+ * cluster and starting it again at full speed is a load step for Vproc.
  */
 struct mtk_cpu_dvfs_info {
 	struct cpumask cpus;
@@ -199,6 +204,15 @@ static bool is_ccifreq_ready(struct mtk_cpu_dvfs_info *info)
 	return true;
 }
 
+/* Take the CPUs off their PLL while it changes, unless it glides */
+static int mtk_cpufreq_park(struct mtk_cpu_dvfs_info *info, struct clk *cpu_clk)
+{
+	if (info->soc_data->pll_hopping)
+		return 0;
+
+	return clk_set_parent(cpu_clk, info->inter_clk);
+}
+
 static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 				  unsigned int index)
 {
@@ -264,7 +278,7 @@ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 	}
 
 	/* Reparent the CPU clock to intermediate clock. */
-	ret = clk_set_parent(cpu_clk, info->inter_clk);
+	ret = mtk_cpufreq_park(info, cpu_clk);
 	if (ret) {
 		dev_err(cpu_dev,
 			"cpu%d: failed to re-parent cpu clock!\n", policy->cpu);
@@ -300,7 +314,7 @@ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 		if (ret) {
 			dev_err(cpu_dev,
 				"cpu%d: failed to scale down voltage!\n", policy->cpu);
-			clk_set_parent(cpu_clk, info->inter_clk);
+			mtk_cpufreq_park(info, cpu_clk);
 			clk_set_rate(armpll, pre_freq_hz);
 			clk_set_parent(cpu_clk, armpll);
 			goto out;
@@ -729,6 +743,7 @@ static const struct mtk_cpufreq_platform_data mt6765_platform_data = {
 	.sram_min_volt = 850000,
 	.sram_max_volt = 1200000,
 	.ccifreq_supported = true,
+	.pll_hopping = true,
 };
 
 static const struct mtk_cpufreq_platform_data mt7622_platform_data = {
