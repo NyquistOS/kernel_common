@@ -137,6 +137,7 @@
 			enable-method = "psci";
 			clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 			clock-names = "cpu", "intermediate";
+			cpu-idle-states = <&cpu_sleep &cluster_sleep>;
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_0>;
 			nvmem-cells = <&cpu_speedbin>;
@@ -152,6 +153,7 @@
 			enable-method = "psci";
 			clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 			clock-names = "cpu", "intermediate";
+			cpu-idle-states = <&cpu_sleep &cluster_sleep>;
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_0>;
 			nvmem-cells = <&cpu_speedbin>;
@@ -167,6 +169,7 @@
 			enable-method = "psci";
 			clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 			clock-names = "cpu", "intermediate";
+			cpu-idle-states = <&cpu_sleep &cluster_sleep>;
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_0>;
 			nvmem-cells = <&cpu_speedbin>;
@@ -182,6 +185,7 @@
 			enable-method = "psci";
 			clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 			clock-names = "cpu", "intermediate";
+			cpu-idle-states = <&cpu_sleep &cluster_sleep>;
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_0>;
 			nvmem-cells = <&cpu_speedbin>;
@@ -197,6 +201,7 @@
 			enable-method = "psci";
 			clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 			clock-names = "cpu", "intermediate";
+			cpu-idle-states = <&cpu_sleep &cluster_sleep>;
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_1>;
 			nvmem-cells = <&cpu_speedbin>;
@@ -212,6 +217,7 @@
 			enable-method = "psci";
 			clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 			clock-names = "cpu", "intermediate";
+			cpu-idle-states = <&cpu_sleep &cluster_sleep>;
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_1>;
 			nvmem-cells = <&cpu_speedbin>;
@@ -227,6 +233,7 @@
 			enable-method = "psci";
 			clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 			clock-names = "cpu", "intermediate";
+			cpu-idle-states = <&cpu_sleep &cluster_sleep>;
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_1>;
 			nvmem-cells = <&cpu_speedbin>;
@@ -242,12 +249,37 @@
 			enable-method = "psci";
 			clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 			clock-names = "cpu", "intermediate";
+			cpu-idle-states = <&cpu_sleep &cluster_sleep>;
 			capacity-dmips-mhz = <1024>;
 			next-level-cache = <&l2_1>;
 			nvmem-cells = <&cpu_speedbin>;
 			nvmem-cell-names = "speed_grade";
 			#cooling-cells = <2>;
 			mediatek,cci = <&cci>;
+		};
+
+		idle-states {
+			entry-method = "psci";
+
+			/* The SSPM removes the power of the CPU, and restores it */
+			cpu_sleep: cpu-sleep {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010001>;
+				local-timer-stop;
+				entry-latency-us = <200>;
+				exit-latency-us = <300>;
+				min-residency-us = <7000>;
+			};
+
+			/* The same for the cluster, with its last CPU */
+			cluster_sleep: cluster-sleep {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x01010001>;
+				local-timer-stop;
+				entry-latency-us = <400>;
+				exit-latency-us = <600>;
+				min-residency-us = <15000>;
+			};
 		};
 
 		l2_0: l2-cache0 {
