@@ -103,6 +103,13 @@ void fhctl_parse_dt(const u8 *compatible_node, struct mtk_pllfh_data *pllfhs,
 		pllfh->state.base = base;
 	}
 
+	/*
+	 * The controller is driven from here: no driver ever binds to its node.
+	 * Do not let it become a device, which the clock provider would wait
+	 * for before it turns off the clocks left on at boot.
+	 */
+	of_node_set_flag(node, OF_POPULATED);
+
 out_node_put:
 	of_node_put(node);
 	return;
