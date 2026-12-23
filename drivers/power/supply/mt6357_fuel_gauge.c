@@ -189,7 +189,8 @@ static int mt6357_fg_unlatch(struct mt6357_fg *fg)
 static int mt6357_fg_read_sample(struct mt6357_fg *fg,
 				 struct mt6357_fg_sample *sample)
 {
-	unsigned int val, car[3], nter[3], cur;
+	unsigned int val, cur;
+	u16 car[3], nter[3];
 	int ret;
 
 	lockdep_assert_held(&fg->lock);
@@ -222,9 +223,9 @@ unlatch:
 	if (ret)
 		return ret;
 
-	sample->car = sign_extend64((u64)car[2] << 32 | car[1] << 16 | car[0],
+	sample->car = sign_extend64((u64)car[2] << 32 | (u32)car[1] << 16 | car[0],
 				    MT6357_FG_CAR_BITS - 1);
-	sample->nter = ((u64)nter[2] << 32 | nter[1] << 16 | nter[0]) &
+	sample->nter = ((u64)nter[2] << 32 | (u32)nter[1] << 16 | nter[0]) &
 		       GENMASK_ULL(MT6357_FG_NTER_BITS - 1, 0);
 	sample->current_ua = mt6357_fg_current_ua(fg, (s16)cur);
 
