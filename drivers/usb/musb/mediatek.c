@@ -13,6 +13,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 #include <linux/usb/role.h>
 #include <linux/usb/usb_phy_generic.h>
@@ -68,14 +69,50 @@ static int mtk_musb_clks_get(struct mtk_glue *glue)
 	return devm_clk_bulk_get(dev, MTK_MUSB_CLKS_NUM, glue->clks);
 }
 
+static int mtk_musb_power_on(struct mtk_glue *glue)
+{
+	int ret;
+
+	ret = regulator_enable(glue->vusb33);
+	if (ret)
+		return ret;
+
+	ret = clk_bulk_prepare_enable(MTK_MUSB_CLKS_NUM, glue->clks);
+	if (ret)
+		regulator_disable(glue->vusb33);
+
+	return ret;
+}
+
+static void mtk_musb_power_off(struct mtk_glue *glue)
+{
+	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
+	regulator_disable(glue->vusb33);
+}
+
 static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 {
 	struct musb *musb = glue->musb;
-	u8 devctl = readb(musb->mregs + MUSB_DEVCTL);
+	enum usb_role old_role = glue->role;
 	enum usb_role new_role;
+	u8 devctl;
+	int ret;
 
-	if (role == glue->role)
+	if (role == old_role)
 		return 0;
+
+	/*
+	 * The controller is powered while the port has a role. The role may be
+	 * set before the MUSB core enables runtime PM: the glue is then still
+	 * powered by its probe.
+	 */
+	ret = pm_runtime_get_sync(musb->controller);
+	if (ret < 0 && ret != -EACCES) {
+		pm_runtime_put_noidle(musb->controller);
+		return ret;
+	}
+
+	devctl = readb(musb->mregs + MUSB_DEVCTL);
 
 	switch (role) {
 	case USB_ROLE_HOST:
@@ -111,6 +148,7 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 		break;
 	default:
 		dev_err(glue->dev, "Invalid State\n");
+		pm_runtime_put_autosuspend(musb->controller);
 		return -EINVAL;
 	}
 
@@ -123,6 +161,14 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 
 	glue->role = new_role;
 	phy_set_mode(glue->phy, glue->phy_mode);
+
+	/* Hold a single reference for as long as the port has a role */
+	if (old_role != USB_ROLE_NONE)
+		pm_runtime_put_noidle(musb->controller);
+	if (new_role == USB_ROLE_NONE) {
+		pm_runtime_mark_last_busy(musb->controller);
+		pm_runtime_put_autosuspend(musb->controller);
+	}
 
 	return 0;
 }
@@ -268,6 +314,49 @@ static int mtk_musb_set_mode(struct musb *musb, u8 mode)
 	return 0;
 }
 
+/* The glue's own registers, which the MUSB core does not restore */
+static void mtk_musb_setup(struct musb *musb)
+{
+	/* Set TX/RX toggle enable */
+	musb_writew(musb->mregs, MUSB_TXTOGEN, MTK_TOGGLE_EN);
+	musb_writew(musb->mregs, MUSB_RXTOGEN, MTK_TOGGLE_EN);
+
+#if defined(CONFIG_USB_INVENTRA_DMA)
+	musb_writel(musb->mregs, MUSB_HSDMA_INTR,
+		    DMA_INTR_STATUS_MSK | DMA_INTR_UNMASK_SET_MSK);
+#endif
+	musb_writel(musb->mregs, USB_L1INTM, TX_INT_STATUS | RX_INT_STATUS |
+		    USBCOM_INT_STATUS | DMA_INT_STATUS |
+		    (musb->ops->quirks & MUSB_MTK_QMU ? QMU_INT_STATUS : 0));
+}
+
+/*
+ * Bring the PHY from an unknown state, the bootloader's or the one it wakes up
+ * in after losing its registers, to the one of the current role. Without a
+ * role that is off, which takes switching it on first.
+ */
+static int mtk_musb_phy_start(struct mtk_glue *glue)
+{
+	int ret;
+
+	ret = phy_init(glue->phy);
+	if (ret)
+		return ret;
+
+	ret = phy_power_on(glue->phy);
+	if (ret) {
+		phy_exit(glue->phy);
+		return ret;
+	}
+
+	if (glue->role == USB_ROLE_NONE)
+		phy_power_off(glue->phy);
+
+	phy_set_mode(glue->phy, glue->phy_mode);
+
+	return 0;
+}
+
 static int mtk_musb_init(struct musb *musb)
 {
 	struct device *dev = musb->controller;
@@ -280,40 +369,24 @@ static int mtk_musb_init(struct musb *musb)
 	musb->is_host = false;
 	musb->isr = mtk_musb_interrupt;
 
-	/* Set TX/RX toggle enable */
-	musb_writew(musb->mregs, MUSB_TXTOGEN, MTK_TOGGLE_EN);
-	musb_writew(musb->mregs, MUSB_RXTOGEN, MTK_TOGGLE_EN);
+	ret = mtk_musb_phy_start(glue);
+	if (ret)
+		return ret;
+
+	mtk_musb_setup(musb);
 
 	if (musb->port_mode == MUSB_OTG) {
 		ret = mtk_otg_switch_init(glue);
 		if (ret)
-			return ret;
+			goto err_phy_stop;
 	}
 
-	ret = phy_init(glue->phy);
-	if (ret)
-		goto err_phy_init;
-
-	ret = phy_power_on(glue->phy);
-	if (ret)
-		goto err_phy_power_on;
-
-	phy_set_mode(glue->phy, glue->phy_mode);
-
-#if defined(CONFIG_USB_INVENTRA_DMA)
-	musb_writel(musb->mregs, MUSB_HSDMA_INTR,
-		    DMA_INTR_STATUS_MSK | DMA_INTR_UNMASK_SET_MSK);
-#endif
-	musb_writel(musb->mregs, USB_L1INTM, TX_INT_STATUS | RX_INT_STATUS |
-		    USBCOM_INT_STATUS | DMA_INT_STATUS |
-		    (musb->ops->quirks & MUSB_MTK_QMU ? QMU_INT_STATUS : 0));
 	return 0;
 
-err_phy_power_on:
+err_phy_stop:
+	if (glue->role != USB_ROLE_NONE)
+		phy_power_off(glue->phy);
 	phy_exit(glue->phy);
-err_phy_init:
-	if (musb->port_mode == MUSB_OTG)
-		mtk_otg_switch_exit(glue);
 	return ret;
 }
 
@@ -353,15 +426,18 @@ static int mtk_musb_exit(struct musb *musb)
 	struct device *dev = musb->controller;
 	struct mtk_glue *glue = dev_get_drvdata(dev->parent);
 
-	mtk_otg_switch_exit(glue);
-	phy_power_off(glue->phy);
-	phy_exit(glue->phy);
-	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
-	regulator_disable(glue->vusb33);
+	if (musb->port_mode == MUSB_OTG)
+		mtk_otg_switch_exit(glue);
 
-	/* Taken on the glue's device by mtk_musb_probe() */
-	pm_runtime_put_sync(glue->dev);
-	pm_runtime_disable(glue->dev);
+	if (glue->role != USB_ROLE_NONE) {
+		phy_power_off(glue->phy);
+		/* Taken by mtk_otg_switch_set() */
+		if (musb->port_mode == MUSB_OTG)
+			pm_runtime_put_noidle(musb->controller);
+	}
+	phy_exit(glue->phy);
+	glue->musb = NULL;
+
 	return 0;
 }
 
@@ -513,17 +589,11 @@ static int mtk_musb_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, glue);
 	pm_runtime_enable(dev);
-	pm_runtime_get_sync(dev);
-
-	ret = regulator_enable(glue->vusb33);
+	ret = pm_runtime_resume_and_get(dev);
 	if (ret) {
-		dev_err(dev, "failed to enable vusb33: %d\n", ret);
-		goto err_enable_vusb33;
+		dev_err(dev, "failed to power the controller: %d\n", ret);
+		goto err_pm_disable;
 	}
-
-	ret = clk_bulk_prepare_enable(MTK_MUSB_CLKS_NUM, glue->clks);
-	if (ret)
-		goto err_enable_clk;
 
 	pinfo = mtk_dev_info;
 	pinfo.parent = dev;
@@ -538,17 +608,17 @@ static int mtk_musb_probe(struct platform_device *pdev)
 	if (IS_ERR(glue->musb_pdev)) {
 		ret = PTR_ERR(glue->musb_pdev);
 		dev_err(dev, "failed to register musb device: %d\n", ret);
-		goto err_device_register;
+		goto err_pm_put;
 	}
+
+	/* From here on, the MUSB core's device keeps its parent powered */
+	pm_runtime_put(dev);
 
 	return 0;
 
-err_device_register:
-	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
-err_enable_clk:
-	regulator_disable(glue->vusb33);
-err_enable_vusb33:
+err_pm_put:
 	pm_runtime_put_sync(dev);
+err_pm_disable:
 	pm_runtime_disable(dev);
 	return ret;
 }
@@ -558,7 +628,83 @@ static void mtk_musb_remove(struct platform_device *pdev)
 	struct mtk_glue *glue = platform_get_drvdata(pdev);
 
 	platform_device_unregister(glue->musb_pdev);
+	pm_runtime_disable(glue->dev);
+	if (!pm_runtime_status_suspended(glue->dev))
+		mtk_musb_power_off(glue);
+	pm_runtime_set_suspended(glue->dev);
 }
+
+static int mtk_musb_runtime_suspend(struct device *dev)
+{
+	mtk_musb_power_off(dev_get_drvdata(dev));
+
+	return 0;
+}
+
+static int mtk_musb_runtime_resume(struct device *dev)
+{
+	struct mtk_glue *glue = dev_get_drvdata(dev);
+	int ret;
+
+	ret = mtk_musb_power_on(glue);
+	if (ret)
+		return ret;
+
+	if (glue->musb)
+		mtk_musb_setup(glue->musb);
+
+	return 0;
+}
+
+/*
+ * The MUSB core resumes its device to suspend it, so the controller is powered
+ * here. The port detaches: the PHY cannot keep a link while the system sleeps,
+ * and a gadget that a host has configured keeps the system awake.
+ */
+static int mtk_musb_suspend(struct device *dev)
+{
+	struct mtk_glue *glue = dev_get_drvdata(dev);
+
+	if (pm_runtime_status_suspended(dev))
+		return 0;
+
+	if (glue->musb && glue->role != USB_ROLE_NONE)
+		phy_power_off(glue->phy);
+	mtk_musb_power_off(glue);
+
+	return 0;
+}
+
+static int mtk_musb_resume(struct device *dev)
+{
+	struct mtk_glue *glue = dev_get_drvdata(dev);
+	int ret;
+
+	ret = mtk_musb_power_on(glue);
+	if (ret)
+		return ret;
+
+	/* The PHY does not keep its registers in system suspend */
+	if (glue->musb) {
+		phy_exit(glue->phy);
+		ret = mtk_musb_phy_start(glue);
+		if (ret) {
+			mtk_musb_power_off(glue);
+			return ret;
+		}
+		mtk_musb_setup(glue->musb);
+	}
+
+	if (pm_runtime_status_suspended(dev))
+		mtk_musb_power_off(glue);
+
+	return 0;
+}
+
+static const struct dev_pm_ops mtk_musb_pm_ops = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(mtk_musb_suspend, mtk_musb_resume)
+	RUNTIME_PM_OPS(mtk_musb_runtime_suspend, mtk_musb_runtime_resume, NULL)
+};
 
 #ifdef CONFIG_OF
 static const struct of_device_id mtk_musb_match[] = {
@@ -573,6 +719,7 @@ static struct platform_driver mtk_musb_driver = {
 	.remove = mtk_musb_remove,
 	.driver = {
 		   .name = "musb-mtk",
+		   .pm = pm_ptr(&mtk_musb_pm_ops),
 		   .of_match_table = of_match_ptr(mtk_musb_match),
 	},
 };
