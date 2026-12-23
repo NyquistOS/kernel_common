@@ -1279,12 +1279,21 @@ static int mt6765_wowlan_init(struct wiphy *wiphy)
 
 /*
  * mac80211 adds its interfaces and stations again when it restarts the
- * device: forget those of before the reset, and the channel the firmware
- * held for one of them.
+ * device: forget those of before the reset, the channel the firmware held
+ * for one of them, and the scan it did not finish.
  */
 static void mt6765_reset_state(struct mt7615_dev *dev)
 {
+	struct cfg80211_scan_info info = {
+		.aborted = true,
+	};
 	struct mt7615_phy *phy = &dev->phy;
+
+	cancel_delayed_work_sync(&phy->scan_work);
+	skb_queue_purge(&phy->scan_event_list);
+	clear_bit(MT76_HW_SCHED_SCANNING, &phy->mt76->state);
+	if (test_and_clear_bit(MT76_HW_SCANNING, &phy->mt76->state))
+		ieee80211_scan_completed(phy->mt76->hw, &info);
 
 	timer_delete_sync(&phy->roc_timer);
 	cancel_work_sync(&phy->roc_work);
@@ -1296,6 +1305,28 @@ static void mt6765_reset_state(struct mt7615_dev *dev)
 	phy->omac_mask = 0;
 	mt76_reset_device(&dev->mt76);
 	mutex_unlock(&dev->mt76.mutex);
+}
+
+static void mt6765_reconfig_vif_iter(void *priv, u8 *mac,
+				     struct ieee80211_vif *vif)
+{
+	if (vif->type == NL80211_IFTYPE_STATION && vif->cfg.assoc)
+		ieee80211_hw_restart_disconnect(vif);
+}
+
+/*
+ * The hardware numbers the encrypted frames and starts over after a reset:
+ * an access point drops them all as replayed until the station connects anew.
+ */
+static void mt6765_reconfig_complete(struct ieee80211_hw *hw,
+				     enum ieee80211_reconfig_type type)
+{
+	if (type != IEEE80211_RECONFIG_TYPE_RESTART)
+		return;
+
+	ieee80211_iterate_active_interfaces_mtx(hw,
+						IEEE80211_IFACE_ITER_RESUME_ALL,
+						mt6765_reconfig_vif_iter, NULL);
 }
 
 static void mt6765_reset_work(struct work_struct *work)
@@ -1685,6 +1716,7 @@ static int mt6765_wmac_probe(struct platform_device *pdev)
 	wmac->mac80211_stop = dev->ops->stop;
 	dev->ops->start = mt6765_start;
 	dev->ops->stop = mt6765_stop;
+	dev->ops->reconfig_complete = mt6765_reconfig_complete;
 #ifdef CONFIG_PM
 	dev->ops->suspend = mt6765_suspend;
 	dev->ops->resume = mt6765_resume;
