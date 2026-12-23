@@ -44,6 +44,19 @@
 #define RG_DSI_PLL_EN			BIT(4)
 #define RG_DSI_PLL_POSDIV		GENMASK(10, 8)
 
+static bool mtk_mipi_tx_pll_is_running(struct mtk_mipi_tx *mipi_tx, u32 pcw,
+				       unsigned int txdiv0)
+{
+	void __iomem *base = mipi_tx->regs;
+	u32 pwr = readl(base + MIPITX_PLL_PWR);
+	u32 con1 = readl(base + MIPITX_PLL_CON1);
+
+	return (pwr & AD_DSI_PLL_SDM_PWR_ON) && !(pwr & AD_DSI_PLL_SDM_ISO_EN) &&
+	       (con1 & RG_DSI_PLL_EN) &&
+	       FIELD_GET(RG_DSI_PLL_POSDIV, con1) == txdiv0 &&
+	       readl(base + MIPITX_PLL_CON0) == pcw;
+}
+
 static int mtk_mipi_tx_pll_enable(struct clk_hw *hw)
 {
 	struct mtk_mipi_tx *mipi_tx = mtk_mipi_tx_from_clk_hw(hw);
@@ -72,13 +85,18 @@ static int mtk_mipi_tx_pll_enable(struct clk_hw *hw)
 		return -EINVAL;
 	}
 
+	pcw = div_u64(((u64)mipi_tx->data_rate * txdiv) << 24, 26000000);
+
+	/* Don't interrupt a link that the bootloader left up at this rate */
+	if (mtk_mipi_tx_pll_is_running(mipi_tx, pcw, txdiv0))
+		return 0;
+
 	mtk_phy_clear_bits(base + MIPITX_PLL_CON4, RG_DSI_PLL_IBIAS);
 
 	mtk_phy_set_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_PWR_ON);
 	mtk_phy_clear_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
 	udelay(1);
 	mtk_phy_clear_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_ISO_EN);
-	pcw = div_u64(((u64)mipi_tx->data_rate * txdiv) << 24, 26000000);
 	writel(pcw, base + MIPITX_PLL_CON0);
 	mtk_phy_update_field(base + MIPITX_PLL_CON1, RG_DSI_PLL_POSDIV, txdiv0);
 	mtk_phy_set_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
@@ -134,10 +152,15 @@ static void mtk_mipi_tx_power_on_signal(struct phy *phy)
 	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(phy);
 	void __iomem *base = mipi_tx->regs;
 
-	/* BG_LPF_EN / BG_CORE_EN */
-	writel(RG_DSI_PAD_TIEL_SEL | RG_DSI_BG_CORE_EN, base + MIPITX_LANE_CON);
-	usleep_range(30, 100);
-	writel(RG_DSI_BG_CORE_EN | RG_DSI_BG_LPF_EN, base + MIPITX_LANE_CON);
+	/* BG_LPF_EN / BG_CORE_EN, unless the bootloader left the lanes on */
+	if (readl(base + MIPITX_LANE_CON) !=
+	    (RG_DSI_BG_CORE_EN | RG_DSI_BG_LPF_EN)) {
+		writel(RG_DSI_PAD_TIEL_SEL | RG_DSI_BG_CORE_EN,
+		       base + MIPITX_LANE_CON);
+		usleep_range(30, 100);
+		writel(RG_DSI_BG_CORE_EN | RG_DSI_BG_LPF_EN,
+		       base + MIPITX_LANE_CON);
+	}
 
 	/* Switch OFF each Lane */
 	mtk_phy_clear_bits(base + MIPITX_D0_SW_CTL_EN, DSI_SW_CTL_EN);
