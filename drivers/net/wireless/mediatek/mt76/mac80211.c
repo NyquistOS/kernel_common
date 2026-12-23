@@ -340,6 +340,9 @@ mt76_init_sband(struct mt76_phy *phy, struct mt76_sband *msband,
 		       IEEE80211_HT_CAP_SGI_40 |
 		       (1 << IEEE80211_HT_CAP_RX_STBC_SHIFT);
 
+	if (phy->cap.no_ldpc)
+		ht_cap->cap &= ~IEEE80211_HT_CAP_LDPC_CODING;
+
 	ht_cap->mcs.tx_params = IEEE80211_HT_MCS_TX_DEFINED;
 	ht_cap->ampdu_factor = IEEE80211_HT_MAX_AMPDU_64K;
 
@@ -354,6 +357,8 @@ mt76_init_sband(struct mt76_phy *phy, struct mt76_sband *msband,
 			IEEE80211_VHT_CAP_RXSTBC_1 |
 			IEEE80211_VHT_CAP_SHORT_GI_80 |
 			(3 << IEEE80211_VHT_CAP_MAX_A_MPDU_LENGTH_EXPONENT_SHIFT);
+	if (phy->cap.no_ldpc)
+		vht_cap->cap &= ~IEEE80211_VHT_CAP_RXLDPC;
 
 	return 0;
 }

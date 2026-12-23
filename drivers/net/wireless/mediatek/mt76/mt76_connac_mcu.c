@@ -1091,7 +1091,8 @@ int mt76_connac_mcu_sta_cmd(struct mt76_phy *phy,
 		if (info->sta)
 			mt76_connac_mcu_wtbl_ht_tlv(dev, skb, info->sta,
 						    sta_wtbl, wtbl_hdr,
-						    true, true);
+						    !dev->phy.cap.no_ldpc,
+						    !dev->phy.cap.no_ldpc);
 	}
 
 	return mt76_mcu_skb_send_msg(dev, skb, info->cmd, true);
