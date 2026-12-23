@@ -293,7 +293,22 @@
 	};
 
 	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
 		stdout-path = "serial0:921600n8";
+
+		/*
+		 * The bootloader leaves its picture on the panel, and fills in
+		 * this node to tell so: the display drivers then take the
+		 * running pipeline over, without blanking the panel.
+		 */
+		framebuffer {
+			compatible = "simple-framebuffer";
+			display = <&dsi0>;
+			panel = <&panel>;
+			status = "disabled";
+		};
 	};
 
 	gpio-keys {
