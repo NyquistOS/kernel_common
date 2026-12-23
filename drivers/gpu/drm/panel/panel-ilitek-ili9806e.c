@@ -8,6 +8,7 @@
 #include <linux/kernel.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
 
@@ -34,6 +35,7 @@ struct ili9806e_panel {
 	const struct panel_desc *desc;
 	enum drm_panel_orientation orientation;
 	ktime_t awake;			/* when the panel is out of sleep mode */
+	bool boot_on;			/* showing the bootloader's picture */
 };
 
 static const char * const regulator_names[] = {
@@ -104,10 +106,30 @@ static int ili9806e_off(struct ili9806e_panel *panel)
 	return ctx.accum_err;
 }
 
+/* Whether the bootloader left the panel on, for the kernel to take over */
+static bool ili9806e_is_boot_display(struct device_node *np)
+{
+	struct device_node *fb, *panel;
+	bool on;
+
+	fb = of_get_compatible_child(of_chosen, "simple-framebuffer");
+	panel = of_parse_phandle(fb, "panel", 0);
+	on = panel && panel == np && of_device_is_available(fb);
+	of_node_put(panel);
+	of_node_put(fb);
+
+	return on;
+}
+
 static int ili9806e_prepare(struct drm_panel *panel)
 {
 	struct ili9806e_panel *ctx = to_ili9806e_panel(panel);
 	int ret;
+
+	/* A panel that is on already just needs its supplies held */
+	if (ctx->boot_on)
+		return regulator_bulk_enable(ARRAY_SIZE(ctx->supplies),
+					     ctx->supplies);
 
 	ret = ili9806e_power_on(ctx);
 	if (ret < 0)
@@ -128,6 +150,11 @@ static int ili9806e_enable(struct drm_panel *panel)
 	struct ili9806e_panel *ili9806e = to_ili9806e_panel(panel);
 	struct mipi_dsi_multi_context ctx = { .dsi = ili9806e->dsi };
 	s64 us = ktime_us_delta(ili9806e->awake, ktime_get());
+
+	if (ili9806e->boot_on) {
+		ili9806e->boot_on = false;
+		return 0;
+	}
 
 	if (us > 0)
 		fsleep(us);
@@ -188,6 +215,7 @@ static int ili9806e_dsi_probe(struct mipi_dsi_device *dsi)
 		return PTR_ERR(ctx);
 
 	ctx->desc = device_get_match_data(dev);
+	ctx->boot_on = ili9806e_is_boot_display(dev->of_node);
 
 	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++)
 		ctx->supplies[i].supply = regulator_names[i];
