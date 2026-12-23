@@ -6,6 +6,7 @@
 #ifndef __MTK_CONNSYS_INTERNAL_H
 #define __MTK_CONNSYS_INTERNAL_H
 
+#include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/kfifo.h>
 #include <linux/mutex.h>
@@ -17,7 +18,6 @@
 #include <linux/workqueue.h>
 #include <linux/soc/mediatek/mtk-connsys.h>
 
-struct clk;
 struct pinctrl;
 struct wakeup_source;
 struct platform_device;
@@ -51,23 +51,25 @@ enum connsys_psm_state {
 
 struct connsys_btif {
 	void __iomem *base;
-	struct clk *clk;
-	int irq;
+	void __iomem *tx_dma;
+	void __iomem *rx_dma;
+	struct clk_bulk_data clks[2];
+	int tx_irq;
+	int rx_irq;
 	bool running;
 	bool clk_on;
 
-	spinlock_t tx_lock;		/* tx_fifo, the TX registers */
-	DECLARE_KFIFO_PTR(tx_fifo, u8);
+	spinlock_t tx_lock;		/* the TX state and channel */
+	DECLARE_KFIFO_PTR(tx_fifo, u8);	/* in the TX ring */
+	dma_addr_t tx_ring_dma;
+	u32 tx_batch;			/* bytes the channel works on */
+	u32 tx_count;			/* bytes given to it so far */
+	bool want_space;		/* a writer waits for space */
 	wait_queue_head_t tx_wait;
-	DECLARE_KFIFO_PTR(rx_fifo, u8);
-	atomic_t rx_overrun;
-	bool want_space;		/* a writer waits for FIFO space */
 
-	/* for the state dump when the MCU stops answering */
-	u64 tx_bytes;			/* under tx_lock */
-	u64 rx_bytes;			/* in the hard interrupt handler */
-	u8 rx_last[16];			/* the last bytes received */
-	unsigned int rx_last_pos;
+	u8 *rx_ring;
+	dma_addr_t rx_ring_dma;
+	u32 rx_count;			/* bytes taken from the ring so far */
 };
 
 struct connsys_stp {

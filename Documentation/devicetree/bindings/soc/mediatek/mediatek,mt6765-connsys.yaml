@@ -28,6 +28,8 @@ properties:
       - description: always-on misc registers of the subsystem (TOP_MISC_OFF)
       - description: misc registers of the subsystem (TOP_MISC_ON)
       - description: BTIF registers
+      - description: AP DMA channel that feeds the BTIF
+      - description: AP DMA channel that empties the BTIF
 
   reg-names:
     items:
@@ -35,26 +37,32 @@ properties:
       - const: top-misc-off
       - const: top-misc-on
       - const: btif
+      - const: btif-tx-dma
+      - const: btif-rx-dma
 
   interrupts:
     items:
-      - description: BTIF interrupt
+      - description: interrupt of the BTIF TX DMA channel
+      - description: interrupt of the BTIF RX DMA channel
       - description: wakeup request of the MCU while it sleeps (BGF)
       - description: watchdog of the MCU
 
   interrupt-names:
     items:
-      - const: btif
+      - const: btif-tx-dma
+      - const: btif-rx-dma
       - const: bgf
       - const: wdt
 
   clocks:
     items:
       - description: BTIF clock
+      - description: AP DMA clock
 
   clock-names:
     items:
       - const: btif
+      - const: ap-dma
 
   power-domains:
     maxItems: 1
@@ -147,14 +155,19 @@ examples:
             reg = <0 0x18002000 0 0x1000>,
                   <0 0x180b1000 0 0x1000>,
                   <0 0x180c1000 0 0x1000>,
-                  <0 0x1100c000 0 0x1000>;
-            reg-names = "mcu", "top-misc-off", "top-misc-on", "btif";
-            interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>,
+                  <0 0x1100c000 0 0x1000>,
+                  <0 0x11000880 0 0x80>,
+                  <0 0x11000900 0 0x80>;
+            reg-names = "mcu", "top-misc-off", "top-misc-on", "btif",
+                        "btif-tx-dma", "btif-rx-dma";
+            interrupts = <GIC_SPI 132 IRQ_TYPE_LEVEL_LOW>,
+                         <GIC_SPI 133 IRQ_TYPE_LEVEL_LOW>,
                          <GIC_SPI 267 IRQ_TYPE_LEVEL_LOW>,
                          <GIC_SPI 269 IRQ_TYPE_LEVEL_LOW>;
-            interrupt-names = "btif", "bgf", "wdt";
-            clocks = <&infracfg CLK_IFR_BTIF>;
-            clock-names = "btif";
+            interrupt-names = "btif-tx-dma", "btif-rx-dma", "bgf", "wdt";
+            clocks = <&infracfg CLK_IFR_BTIF>,
+                     <&infracfg CLK_IFR_AP_DMA>;
+            clock-names = "btif", "ap-dma";
             power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
             resets = <&watchdog MT6765_TOPRGU_CONN_MCU_RST>;
             reset-names = "mcu";

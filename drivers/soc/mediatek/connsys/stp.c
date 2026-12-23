@@ -744,6 +744,7 @@ static int psm_sleep(struct mtk_connsys *cs)
 	}
 	if (ret) {
 		dev_err(cs->dev, "PSM: no answer to sleep (%d)\n", ret);
+		connsys_btif_dump(cs);
 		psm_set_state(cs, PSM_ACT);
 		connsys_schedule_reset(cs, "PSM: sleep timed out");
 		return ret;
@@ -835,6 +836,7 @@ static void psm_wake_work(struct work_struct *work)
 	if (ret) {
 		dev_err(cs->dev, "PSM: %s failed (%d)\n",
 			host_awake ? "host awake" : "wakeup", ret);
+		connsys_btif_dump(cs);
 		connsys_schedule_reset(cs, "PSM: wakeup failed");
 	}
 out:
