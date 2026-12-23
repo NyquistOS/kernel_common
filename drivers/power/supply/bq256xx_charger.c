@@ -2074,7 +2074,11 @@ static int bq256xx_probe(struct i2c_client *client)
 	return ret;
 }
 
-static int bq256xx_suspend(struct device *dev)
+/*
+ * Not on suspend: the alarmtimer device programs the RTC with the next alarm
+ * when it suspends itself, which may be before the charger does.
+ */
+static int bq256xx_prepare(struct device *dev)
 {
 	struct bq256xx_device *bq = dev_get_drvdata(dev);
 
@@ -2090,12 +2094,12 @@ static int bq256xx_suspend(struct device *dev)
 	return 0;
 }
 
-static int bq256xx_resume(struct device *dev)
+static void bq256xx_complete(struct device *dev)
 {
 	struct bq256xx_device *bq = dev_get_drvdata(dev);
 
 	if (!bq->temp)
-		return 0;
+		return;
 
 	alarm_cancel(&bq->temp_alarm);
 
@@ -2105,12 +2109,12 @@ static int bq256xx_resume(struct device *dev)
 
 	mod_delayed_work(system_freezable_wq, &bq->temp_work,
 			 msecs_to_jiffies(BQ256XX_TEMP_POLL_MS));
-
-	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(bq256xx_pm_ops, bq256xx_suspend,
-				bq256xx_resume);
+static const struct dev_pm_ops bq256xx_pm_ops = {
+	.prepare = pm_sleep_ptr(bq256xx_prepare),
+	.complete = pm_sleep_ptr(bq256xx_complete),
+};
 
 static const struct i2c_device_id bq256xx_i2c_ids[] = {
 	{ "bq25600", (kernel_ulong_t)&bq256xx_chip_info_tbl[BQ25600] },
