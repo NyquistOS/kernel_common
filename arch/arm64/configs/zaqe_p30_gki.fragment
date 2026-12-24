@@ -153,8 +153,9 @@ CONFIG_TYPEC_FUSB302=m
 CONFIG_CHARGER_BQ256XX=m
 
 # Vcore DVFS: the DVFSRC, which BL31 sets up, and its Vcore regulator, which
-# the GPU requests its voltage from
+# the GPU requests its voltage from. The CPUs request a DRAM frequency.
 CONFIG_MTK_DVFSRC=m
+CONFIG_MTK_DVFSRC_CPU=m
 CONFIG_REGULATOR_MTK_DVFSRC=m
 
 # CONNSYS: the core of the connectivity subsystem (power, firmware, BTIF,
