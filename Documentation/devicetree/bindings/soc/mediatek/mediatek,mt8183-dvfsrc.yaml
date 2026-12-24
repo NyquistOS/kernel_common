@@ -35,6 +35,20 @@ properties:
     maxItems: 1
     description: DVFSRC common register address and length.
 
+  cpu-dram:
+    type: object
+    description:
+      Requests of the CPUs for a DRAM frequency that goes with their own.
+
+    properties:
+      compatible:
+        const: mediatek,mt6765-dvfsrc-cpu
+
+    required:
+      - compatible
+
+    additionalProperties: false
+
   regulators:
     type: object
     $ref: /schemas/regulator/mediatek,mt6873-dvfsrc-regulator.yaml#
