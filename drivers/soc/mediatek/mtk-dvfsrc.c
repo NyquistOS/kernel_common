@@ -14,6 +14,7 @@
 #include <linux/platform_device.h>
 #include <linux/soc/mediatek/dvfsrc.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
+#include <linux/spinlock.h>
 
 /* DVFSRC_LEVEL */
 #define DVFSRC_V1_LEVEL_TARGET_LEVEL	GENMASK(15, 0)
@@ -24,7 +25,8 @@
 #define DVFSRC_V1_SW_REQ2_DRAM_LEVEL	GENMASK(1, 0)
 #define DVFSRC_V1_SW_REQ2_VCORE_LEVEL	GENMASK(3, 2)
 
-/* MT6765: the Vcore request is in DVFSRC_SW_REQ, as in MediaTek's driver */
+/* MT6765: both requests are in DVFSRC_SW_REQ, as in MediaTek's driver */
+#define DVFSRC_MT6765_SW_REQ_DRAM_LEVEL		GENMASK(1, 0)
 #define DVFSRC_MT6765_SW_REQ_VCORE_LEVEL	GENMASK(3, 2)
 
 #define DVFSRC_V2_SW_REQ_DRAM_LEVEL	GENMASK(3, 0)
@@ -64,6 +66,8 @@ struct mtk_dvfsrc {
 	const struct dvfsrc_opp_desc *curr_opps;
 	void __iomem *regs;
 	int dram_type;
+	/* Protects the requests that share a register */
+	spinlock_t req_lock;
 };
 
 struct dvfsrc_soc_data {
@@ -78,6 +82,7 @@ struct dvfsrc_soc_data {
 	void (*set_dram_peak_bw)(struct mtk_dvfsrc *dvfsrc, u64 bw);
 	void (*set_dram_hrt_bw)(struct mtk_dvfsrc *dvfsrc, u64 bw);
 	void (*set_opp_level)(struct mtk_dvfsrc *dvfsrc, u32 level);
+	void (*set_dram_level)(struct mtk_dvfsrc *dvfsrc, u32 level);
 	void (*set_vcore_level)(struct mtk_dvfsrc *dvfsrc, u32 level);
 	void (*set_vscp_level)(struct mtk_dvfsrc *dvfsrc, u32 level);
 	int (*wait_for_opp_level)(struct mtk_dvfsrc *dvfsrc, u32 level);
@@ -256,14 +261,30 @@ static u32 dvfsrc_get_vcore_level_mt6765(struct mtk_dvfsrc *dvfsrc)
 	return FIELD_GET(DVFSRC_MT6765_SW_REQ_VCORE_LEVEL, val);
 }
 
-static void dvfsrc_set_vcore_level_mt6765(struct mtk_dvfsrc *dvfsrc, u32 level)
+static void dvfsrc_mt6765_update_sw_req(struct mtk_dvfsrc *dvfsrc, u32 mask,
+					u32 req)
 {
-	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ);
+	u32 val;
 
-	val &= ~DVFSRC_MT6765_SW_REQ_VCORE_LEVEL;
-	val |= FIELD_PREP(DVFSRC_MT6765_SW_REQ_VCORE_LEVEL, level);
+	guard(spinlock_irqsave)(&dvfsrc->req_lock);
+
+	val = dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ);
+	val &= ~mask;
+	val |= req;
 
 	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, val);
+}
+
+static void dvfsrc_set_vcore_level_mt6765(struct mtk_dvfsrc *dvfsrc, u32 level)
+{
+	dvfsrc_mt6765_update_sw_req(dvfsrc, DVFSRC_MT6765_SW_REQ_VCORE_LEVEL,
+				    FIELD_PREP(DVFSRC_MT6765_SW_REQ_VCORE_LEVEL, level));
+}
+
+static void dvfsrc_set_dram_level_mt6765(struct mtk_dvfsrc *dvfsrc, u32 level)
+{
+	dvfsrc_mt6765_update_sw_req(dvfsrc, DVFSRC_MT6765_SW_REQ_DRAM_LEVEL,
+				    FIELD_PREP(DVFSRC_MT6765_SW_REQ_DRAM_LEVEL, level));
 }
 
 static u32 dvfsrc_get_vcore_level_v2(struct mtk_dvfsrc *dvfsrc)
@@ -368,6 +389,13 @@ int mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
 		if (dvfsrc->dvd->set_dram_peak_bw)
 			dvfsrc->dvd->set_dram_peak_bw(dvfsrc, data);
 		return 0;
+	case MTK_DVFSRC_CMD_DRAM_LEVEL:
+		if (!dvfsrc->dvd->set_dram_level)
+			return -EOPNOTSUPP;
+
+		/* Only for speed: nothing has to wait until the DRAM is there */
+		dvfsrc->dvd->set_dram_level(dvfsrc, data);
+		return 0;
 	case MTK_DVFSRC_CMD_OPP:
 		if (!dvfsrc->dvd->set_opp_level)
 			return 0;
@@ -450,6 +478,7 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 
 	dvfsrc->dvd = of_device_get_match_data(&pdev->dev);
 	dvfsrc->dev = &pdev->dev;
+	spin_lock_init(&dvfsrc->req_lock);
 
 	dvfsrc->regs = devm_platform_get_and_ioremap_resource(pdev, 0, NULL);
 	if (IS_ERR(dvfsrc->regs))
@@ -525,6 +554,7 @@ static const struct dvfsrc_soc_data mt6765_data = {
 	.get_vcore_level = dvfsrc_get_vcore_level_mt6765,
 	.set_dram_bw = dvfsrc_set_dram_bw_v1,
 	.set_dram_peak_bw = dvfsrc_set_dram_peak_bw_v1,
+	.set_dram_level = dvfsrc_set_dram_level_mt6765,
 	.set_vcore_level = dvfsrc_set_vcore_level_mt6765,
 	.wait_for_opp_level = dvfsrc_wait_for_opp_level_v1,
 	.wait_for_vcore_level = dvfsrc_wait_for_vcore_level_v1,
