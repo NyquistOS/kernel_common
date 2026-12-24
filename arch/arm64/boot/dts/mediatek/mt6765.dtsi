@@ -543,6 +543,10 @@
 			compatible = "mediatek,mt6765-dvfsrc";
 			reg = <0 0x10012000 0 0x1000>;
 
+			cpu-dram {
+				compatible = "mediatek,mt6765-dvfsrc-cpu";
+			};
+
 			regulators {
 				compatible = "mediatek,mt6765-dvfsrc-regulator";
 
