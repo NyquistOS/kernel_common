@@ -37,6 +37,17 @@ config MTK_DVFSRC
 	  software, and performing bandwidth scaling to provide the
 	  best achievable performance-per-watt.
 
+config MTK_DVFSRC_CPU
+	tristate "MediaTek DVFSRC DRAM requests of the CPUs"
+	depends on MTK_DVFSRC && CPU_FREQ
+	help
+	  Say yes here to have the DVFSRC raise the DRAM frequency with the
+	  frequencies of the CPUs. The DVFSRC does so by itself only for a high
+	  bandwidth, which CPUs waiting for scattered reads do not reach.
+
+	  If you choose to build it as a module, it will be called
+	  mtk-dvfsrc-cpu.
+
 config MTK_INFRACFG
 	tristate "MediaTek INFRACFG Support"
 	select REGMAP
