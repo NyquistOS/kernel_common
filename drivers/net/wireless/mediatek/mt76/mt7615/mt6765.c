@@ -85,6 +85,7 @@ struct mt6765_wmac {
 	bool in_reset;		/* CONNSYS is being reset */
 	bool reset_failed;	/* ... and did not come back */
 	bool registered;
+	bool hung;		/* only a reset of CONNSYS stops the WMAC */
 
 	/* factory data from userspace */
 	bool have_factory_data;
@@ -698,6 +699,15 @@ static void mt6765_power_down(struct mt6765_wmac *wmac)
 	if (wmac->power_ref) {
 		mtk_connsys_power_off(wmac->cs, MTK_CONNSYS_FUNC_WIFI);
 		wmac->power_ref = false;
+
+		/*
+		 * Bluetooth may keep CONNSYS powered, and with it a WMAC that
+		 * did not stop: its receiver would stay on and keep the SoC
+		 * from its deep sleep, for as long as nobody starts it again.
+		 */
+		if (xchg(&wmac->hung, false))
+			mtk_connsys_trigger_reset(wmac->cs,
+						  "Wi-Fi did not stop");
 	}
 
 	mutex_unlock(&wmac->power_lock);
@@ -798,6 +808,7 @@ err_irq:
 	mt6765_napi_disable(dev);
 	mt6765_dma_stop(dev);
 err_dma:
+	WRITE_ONCE(wmac->hung, true);
 	set_bit(MT76_STATE_POWER_OFF, &dev->mphy.state);
 
 	return ret;
@@ -821,8 +832,10 @@ static void mt6765_hw_down(struct mt6765_wmac *wmac)
 		/* CMD_ID_NIC_POWER_CTRL: back to the download state */
 		mt76_connac_mcu_restart(&dev->mt76);
 		if (!mt76_poll_msec(dev, MT_CONN_ON_MISC,
-				    MT_TOP_MISC2_FW_N9_RDY, 0, 1000))
+				    MT_TOP_MISC2_FW_N9_RDY, 0, 1000)) {
 			dev_warn(dev->mt76.dev, "firmware did not stop\n");
+			WRITE_ONCE(wmac->hung, true);
+		}
 	}
 	clear_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
 
@@ -864,7 +877,7 @@ static void mt6765_hw_down(struct mt6765_wmac *wmac)
 	wmac->hw_up = false;
 }
 
-static int mt6765_start(struct ieee80211_hw *hw)
+static int mt6765_try_start(struct ieee80211_hw *hw)
 {
 	struct mt7615_dev *dev = mt7615_hw_dev(hw);
 	struct mt6765_wmac *wmac = mt6765_wmac(dev);
@@ -903,6 +916,24 @@ err_unlock:
 	mt6765_awake_put(wmac, awake);
 err:
 	mt6765_power_down(wmac);
+
+	return ret;
+}
+
+/*
+ * mac80211 shuts the interfaces down for good if the device does not start
+ * again after a reset. The failed start had CONNSYS reset, or powered off if
+ * nobody else uses it: the second one finds a WMAC in its initial state.
+ */
+static int mt6765_start(struct ieee80211_hw *hw)
+{
+	int ret = mt6765_try_start(hw);
+
+	if (ret) {
+		dev_warn(mt7615_hw_dev(hw)->mt76.dev,
+			 "start failed (%d), trying again\n", ret);
+		ret = mt6765_try_start(hw);
+	}
 
 	return ret;
 }
@@ -1401,6 +1432,7 @@ static int mt6765_reset_event(struct notifier_block *nb, unsigned long event,
 		mutex_lock(&wmac->lock);
 		wmac->in_reset = true;
 		mt6765_hw_down(wmac);
+		WRITE_ONCE(wmac->hung, false);
 		mutex_unlock(&wmac->lock);
 		break;
 	case MTK_CONNSYS_EVENT_RESET_DONE:
