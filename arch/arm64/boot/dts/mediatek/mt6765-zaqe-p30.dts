@@ -69,16 +69,18 @@
 	 * the charge drawn, at 50, 25, 10, 0, -6 and -10 degrees Celsius. The
 	 * stock firmware takes the battery as empty when its voltage at rest
 	 * is 3.35 V (q-max-sys-voltage), and turns the phone off when its
-	 * voltage falls under 3.4 V (shutdown-gauge0-voltage). The design
-	 * capacity is the charge drawn until 3.35 V at 25 degrees Celsius, and
-	 * each OCV table goes from full to 3.35 V at its temperature. The
+	 * voltage falls under 3.4 V (shutdown-gauge0-voltage). Each OCV table
+	 * goes from full to 3.35 V at its temperature. The
 	 * internal resistance is the mean between 20 and 80 % of that charge.
 	 * The charge voltage of 4.35 V is that of a lithium-ion cell.
+	 *
+	 * The profiles are those of a 2970 mAh battery. The one in the player
+	 * is rated 2500 mAh, and gave 2560 mAh from full to 3.4 V.
 	 */
 	battery: battery {
 		compatible = "simple-battery";
 		device-chemistry = "lithium-ion";
-		charge-full-design-microamp-hours = <2970000>;
+		charge-full-design-microamp-hours = <2500000>;
 		voltage-min-design-microvolt = <3400000>;
 		constant-charge-current-max-microamp = <2000000>;
 		constant-charge-voltage-max-microvolt = <4350000>;
