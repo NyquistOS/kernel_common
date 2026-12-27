@@ -845,6 +845,12 @@ static void mt6765_hw_down(struct mt6765_wmac *wmac)
 
 	if (!wmac->in_reset) {
 		mt6765_dma_stop(dev);
+		/*
+		 * Bluetooth may keep CONNSYS powered. Its MCU only lets the
+		 * radio and the 26 MHz clock sleep while no host owns the
+		 * WMAC. The next power-up takes it back.
+		 */
+		mt76_wr(dev, MT_CONN_HIF_ON_LPCTL, MT_CFG_LPCR_HOST_FW_OWN);
 		set_bit(MT76_STATE_POWER_OFF, &dev->mphy.state);
 	} else {
 		/*
