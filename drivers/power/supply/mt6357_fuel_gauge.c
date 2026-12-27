@@ -497,8 +497,11 @@ static int mt6357_fg_update(struct mt6357_fg *fg)
 	 * Once charged, the battery is topped up for as long as it stays on
 	 * the supply, however the charger reports the top-ups.
 	 */
-	if (fg->full_on_supply)
+	if (fg->full_on_supply) {
 		mt6357_fg_set_anchor(fg, fg->full_uah, sample.car);
+		/* the next discharge, whose charge is learnt, starts here */
+		fg->last_end_car = sample.car;
+	}
 
 	/*
 	 * Short bursts of current pull the voltage down for a moment: the
