@@ -4,6 +4,7 @@
  */
 
 #include <linux/dma-mapping.h>
+#include <linux/swiotlb.h>
 #include "mt76.h"
 #include "dma.h"
 
@@ -928,6 +929,55 @@ mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
 	mt76_dma_rx_fill_buf(dev, q, false);
 }
 
+/*
+ * The buffers of a device behind a restricted DMA pool are bounced: they hold
+ * their part of the pool for as long as they are mapped. The network stack
+ * keeps what it receives until a slow reader took it, which can be more than
+ * the pool, and without a buffer for the RX ring the device goes deaf. Such
+ * buffers never leave the driver: hand out copies.
+ */
+static bool
+mt76_dma_rx_must_copy(struct mt76_dev *dev)
+{
+	return is_swiotlb_for_alloc(dev->dma_dev);
+}
+
+/* Takes the buffer only if it succeeds */
+static struct sk_buff *
+mt76_dma_rx_copy_skb(struct mt76_dev *dev, struct mt76_queue *q, void *data,
+		     int len, bool allow_direct)
+{
+	struct sk_buff *skb;
+
+	skb = napi_alloc_skb(&dev->napi[q - dev->q_rx], len);
+	if (!skb)
+		return NULL;
+
+	skb_put_data(skb, data + q->buf_offset, len);
+	mt76_put_page_pool_buf(data, allow_direct);
+
+	return skb;
+}
+
+static bool
+mt76_dma_rx_copy_frag(struct mt76_dev *dev, struct mt76_queue *q,
+		      struct sk_buff *skb, void *data, int len,
+		      bool allow_direct)
+{
+	void *frag = napi_alloc_frag(len);
+
+	if (frag) {
+		struct page *page = virt_to_head_page(frag);
+
+		memcpy(frag, data + q->buf_offset, len);
+		skb_add_rx_frag(skb, skb_shinfo(skb)->nr_frags, page,
+				frag - page_address(page), len, len);
+	}
+	mt76_put_page_pool_buf(data, allow_direct);
+
+	return frag;
+}
+
 static void
 mt76_add_fragment(struct mt76_dev *dev, struct mt76_queue *q, void *data,
 		  int len, bool more, u32 info, bool allow_direct)
@@ -936,7 +986,13 @@ mt76_add_fragment(struct mt76_dev *dev, struct mt76_queue *q, void *data,
 	struct skb_shared_info *shinfo = skb_shinfo(skb);
 	int nr_frags = shinfo->nr_frags;
 
-	if (nr_frags < ARRAY_SIZE(shinfo->frags)) {
+	if (nr_frags < ARRAY_SIZE(shinfo->frags) &&
+	    mt76_dma_rx_must_copy(dev)) {
+		/* as with too many fragments, the last one drops the frame */
+		if (!mt76_dma_rx_copy_frag(dev, q, skb, data, len,
+					   allow_direct))
+			nr_frags = ARRAY_SIZE(shinfo->frags);
+	} else if (nr_frags < ARRAY_SIZE(shinfo->frags)) {
 		struct page *page = virt_to_head_page(data);
 		int offset = data - page_address(page) + q->buf_offset;
 
@@ -1027,16 +1083,23 @@ mt76_dma_rx_process(struct mt76_dev *dev, struct mt76_queue *q, int budget)
 		    !(dev->drv->rx_check(dev, data, len)))
 			goto free_frag;
 
-		skb = napi_build_skb(data, q->buf_size);
-		if (!skb)
-			goto free_frag;
+		if (mt76_dma_rx_must_copy(dev)) {
+			skb = mt76_dma_rx_copy_skb(dev, q, data, len,
+						   allow_direct);
+			if (!skb)
+				goto free_frag;
+		} else {
+			skb = napi_build_skb(data, q->buf_size);
+			if (!skb)
+				goto free_frag;
 
-		skb_reserve(skb, q->buf_offset);
-		skb_mark_for_recycle(skb);
+			skb_reserve(skb, q->buf_offset);
+			skb_mark_for_recycle(skb);
+			__skb_put(skb, len);
+		}
 
 		*(u32 *)skb->cb = info;
 
-		__skb_put(skb, len);
 		done++;
 
 		if (more) {
