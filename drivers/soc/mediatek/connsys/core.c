@@ -284,6 +284,28 @@ static void connsys_lock(struct mtk_connsys *cs)
 	}
 }
 
+/*
+ * A reset that was asked for is still to come. In a system sleep transition,
+ * it only comes after the end: nobody can wait for it.
+ */
+static bool connsys_reset_due(struct mtk_connsys *cs)
+{
+	return atomic_read(&cs->reset_pending) &&
+	       !READ_ONCE(cs->sleep_transition);
+}
+
+/* Take cs->lock once no reset is in progress or about to begin. */
+static void connsys_lock_settled(struct mtk_connsys *cs)
+{
+	for (;;) {
+		connsys_lock(cs);
+		if (!connsys_reset_due(cs))
+			return;
+		mutex_unlock(&cs->lock);
+		wait_event(cs->reset_wq, !connsys_reset_due(cs));
+	}
+}
+
 static bool connsys_has_refs(struct mtk_connsys *cs)
 {
 	int i;
@@ -323,6 +345,7 @@ static int connsys_pm_notify(struct notifier_block *nb, unsigned long action,
 		mutex_lock(&cs->lock);
 		cs->sleep_transition = true;
 		mutex_unlock(&cs->lock);
+		wake_up_all(&cs->reset_wq);
 		break;
 	case PM_POST_HIBERNATION:
 	case PM_POST_RESTORE:
@@ -345,8 +368,8 @@ static int connsys_pm_notify(struct notifier_block *nb, unsigned long action,
  *
  * Powers the subsystem and loads its firmware if needed, then enables the
  * function. May sleep; the first call takes about a second, and a call
- * during a subsystem reset waits for its end. Every successful call has to
- * be balanced by mtk_connsys_power_off().
+ * during a subsystem reset, or after one was triggered, waits for its end.
+ * Every successful call has to be balanced by mtk_connsys_power_off().
  *
  * Return: 0 on success, a negative error code otherwise.
  */
@@ -357,7 +380,7 @@ int mtk_connsys_power_on(struct mtk_connsys *cs, enum mtk_connsys_func func)
 	if (func >= MTK_CONNSYS_FUNC_MAX)
 		return -EINVAL;
 
-	connsys_lock(cs);
+	connsys_lock_settled(cs);
 
 	if (!cs->powered) {
 		int f;
@@ -593,6 +616,7 @@ static void connsys_reset_work(struct work_struct *work)
 	if (!cs->powered) {
 		atomic_set(&cs->reset_pending, 0);
 		mutex_unlock(&cs->lock);
+		wake_up_all(&cs->reset_wq);
 		__pm_relax(cs->reset_ws);
 		return;
 	}
