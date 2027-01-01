@@ -110,6 +110,7 @@ static void connsys_hw_off(struct mtk_connsys *cs)
 static int connsys_hw_on(struct mtk_connsys *cs, bool restore)
 {
 	struct device *dev = cs->dev;
+	bool pending;
 	u32 val;
 	int ret;
 
@@ -174,6 +175,22 @@ static int connsys_hw_on(struct mtk_connsys *cs, bool restore)
 
 	val = readl(cs->mcu + MCU_EMI_CTRL);
 	writel(val | MCU_EMI_CTRL_EN, cs->mcu + MCU_EMI_CTRL);
+
+	/*
+	 * The distributor can restore a pending watchdog interrupt from a
+	 * sleep before the active-low input was configured. The MCU is
+	 * still in reset and the IRQ masked here. Clear the old event now
+	 * so a real watchdog assertion during firmware boot is preserved.
+	 */
+	ret = irq_get_irqchip_state(cs->wdt_irq, IRQCHIP_STATE_PENDING, &pending);
+	if (ret)
+		goto err_pd;
+	if (pending) {
+		ret = irq_set_irqchip_state(cs->wdt_irq, IRQCHIP_STATE_PENDING, false);
+		if (ret)
+			goto err_pd;
+		dev_info_once(dev, "cleared pending watchdog IRQ with MCU in reset\n");
+	}
 
 	/* make the RAM code visible to the MCU before it starts */
 	wmb();
