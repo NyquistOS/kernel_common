@@ -1200,16 +1200,20 @@ static int mt6765_suspend(struct ieee80211_hw *hw,
 	struct mt6765_suspend_vif ctx = {};
 	int ret;
 
+	/*
+	 * Even when falling back to a full stop, mac80211 is quiescing.
+	 * Removing an interface can wake the radio to talk to firmware.
+	 * Prevent that wake from queuing the periodic MAC work again.
+	 */
+	clear_bit(MT76_STATE_RUNNING, &mphy->state);
+	cancel_delayed_work_sync(&dev->phy.scan_work);
+	cancel_delayed_work_sync(&mphy->mac_work);
+
 	/* without an association to keep, mac80211 stops the device */
 	ieee80211_iterate_active_interfaces_mtx(hw, IEEE80211_IFACE_ITER_NORMAL,
 						mt6765_suspend_vif_iter, &ctx);
 	if (!ctx.sta || ctx.other || !dev->pm.enable)
 		return 1;
-
-	/* no periodic work until the device resumes */
-	clear_bit(MT76_STATE_RUNNING, &mphy->state);
-	cancel_delayed_work_sync(&dev->phy.scan_work);
-	cancel_delayed_work_sync(&mphy->mac_work);
 
 	mt7615_mutex_acquire(dev);
 	wmac->rfcr = mt76_rr(dev, MT_WF_RFCR(0));
