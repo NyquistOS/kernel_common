@@ -55,14 +55,13 @@
  * One step of the current reading is 3.14331 uV across the sense
  * resistor. The counter adds up 16 readings a second, and its 35 bits
  * are compared with the thresholds without their 3 lowest bits. The
- * time counter counts half seconds.
+ * time counter advances once per reading, including during suspend.
  */
 #define MT6357_FG_CURRENT_NV_MOHM	3143310LL
 #define MT6357_FG_COUNTS_PER_SEC	16
 #define MT6357_FG_CAR_BITS		35
 #define MT6357_FG_CARTH_SHIFT		3
 #define MT6357_FG_NTER_BITS		33
-#define MT6357_FG_NTER_PER_SEC		2
 
 #define MT6357_FG_POLL_US		50
 #define MT6357_FG_LATCH_TIMEOUT_US	10000
@@ -473,10 +472,8 @@ static int mt6357_fg_update(struct mt6357_fg *fg)
 	     GENMASK_ULL(MT6357_FG_NTER_BITS - 1, 0);
 	if (dt > 0)
 		fg->current_avg_ua = div64_s64((sample.car - fg->last.car) *
-					MT6357_FG_CURRENT_NV_MOHM *
-					MT6357_FG_NTER_PER_SEC,
-					(s64)fg->r_sense_uohm *
-					MT6357_FG_COUNTS_PER_SEC * dt);
+					       MT6357_FG_CURRENT_NV_MOHM,
+					       (s64)fg->r_sense_uohm * dt);
 	else
 		fg->current_avg_ua = sample.current_ua;
 	fg->last = sample;
