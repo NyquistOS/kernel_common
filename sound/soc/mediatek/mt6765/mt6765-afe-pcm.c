@@ -567,6 +567,9 @@ static const dai_register_cb dai_register_cbs[] = {
 
 static const struct snd_soc_component_driver mt6765_afe_pcm_dai_component = {
 	.name = "mt6765-afe-pcm-dai",
+#ifdef CONFIG_DEBUG_FS
+	.debugfs_prefix = "dai",
+#endif
 };
 
 static int mt6765_afe_pcm_dev_probe(struct platform_device *pdev)
