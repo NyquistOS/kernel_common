@@ -32,7 +32,6 @@
 #define CLK_APMIXED_NR_CLK		22
 
 /* TOPCKGEN */
-#define CLK_TOP_SYSPLL			0
 #define CLK_TOP_SYSPLL_D2		1
 #define CLK_TOP_SYSPLL1_D2		2
 #define CLK_TOP_SYSPLL1_D4		3
@@ -158,7 +157,8 @@
 #define CLK_TOP_AES_FDE_SEL		123
 #define CLK_TOP_PWRAP_ULPOSC_SEL	124
 #define CLK_TOP_CAMTM_SEL		125
-#define CLK_TOP_NR_CLK			126
+#define CLK_TOP_SYSPLL			126
+#define CLK_TOP_NR_CLK			127
 
 /* INFRACFG */
 #define CLK_IFR_ICUSB			0
