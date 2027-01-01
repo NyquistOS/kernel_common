@@ -24,6 +24,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
+#include <linux/slab.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 
@@ -395,10 +396,42 @@ static const struct regmap_config mt6765_afe_regmap_config = {
 	.volatile_reg = mt6765_is_volatile_reg,
 
 	.max_register = AFE_MAX_REGISTER,
-	.num_reg_defaults_raw = AFE_MAX_REGISTER / 4 + 1,
 
 	.cache_type = REGCACHE_FLAT,
 };
+
+/*
+ * Seed the shared audsys map from reset values while the AFE clocks are on.
+ * Read only the registers owned by the cache. In particular, leave live
+ * counters, interrupt status and clock gates out of the reset image.
+ */
+static int mt6765_afe_init_cache(struct mtk_base_afe *afe)
+{
+	struct regmap_config config = mt6765_afe_regmap_config;
+	struct reg_default *defaults __free(kfree) = NULL;
+	unsigned int reg, count = 0;
+	int ret;
+
+	defaults = kcalloc(config.max_register / config.reg_stride + 1,
+			   sizeof(*defaults), GFP_KERNEL);
+	if (!defaults)
+		return -ENOMEM;
+
+	for (reg = 0; reg <= config.max_register; reg += config.reg_stride) {
+		if (config.volatile_reg(afe->dev, reg))
+			continue;
+
+		ret = regmap_read_bypassed(afe->regmap, reg, &defaults[count].def);
+		if (ret)
+			return ret;
+		defaults[count++].reg = reg;
+	}
+
+	/* regmap copies the defaults into its own storage. */
+	config.reg_defaults = defaults;
+	config.num_reg_defaults = count;
+	return regmap_reinit_cache(afe->regmap, &config);
+}
 
 static irqreturn_t mt6765_afe_irq_handler(int irq, void *dev_id)
 {
@@ -445,6 +478,9 @@ static int mt6765_afe_runtime_suspend(struct device *dev)
 
 	if (afe_priv->pm_runtime_bypass_reg_ctl)
 		goto gates;
+
+	/* Drain the handler before its volatile status register goes offline. */
+	disable_irq(afe_priv->irq);
 
 	regmap_clear_bits(afe->regmap, AFE_DAC_CON0, BIT(AFE_ON_SFT));
 
@@ -513,6 +549,7 @@ static int mt6765_afe_runtime_resume(struct device *dev)
 	regmap_set_bits(afe->regmap, AFE_IRQ_MCU_EN, MT6765_IRQ_MCU_EN_AP);
 
 	regmap_set_bits(afe->regmap, AFE_DAC_CON0, BIT(AFE_ON_SFT));
+	enable_irq(afe_priv->irq);
 
 	return 0;
 
@@ -579,6 +616,7 @@ static int mt6765_afe_pcm_dev_probe(struct platform_device *pdev)
 	struct reset_control *rstc;
 	struct mtk_base_afe *afe;
 	int i, irq, ret;
+	bool pending;
 
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret)
@@ -627,30 +665,6 @@ static int mt6765_afe_pcm_dev_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to reset audiosys\n");
 
-	pm_runtime_enable(dev);
-	ret = devm_add_action_or_reset(dev, mt6765_afe_pm_off, dev);
-	if (ret)
-		return ret;
-
-	/* read the register defaults from the hardware, clocks on */
-	afe_priv->pm_runtime_bypass_reg_ctl = true;
-	ret = pm_runtime_resume_and_get(dev);
-	if (ret) {
-		afe_priv->pm_runtime_bypass_reg_ctl = false;
-		return dev_err_probe(dev, ret, "failed to power up\n");
-	}
-
-	ret = regmap_reinit_cache(afe->regmap, &mt6765_afe_regmap_config);
-
-	pm_runtime_put_sync(dev);
-	afe_priv->pm_runtime_bypass_reg_ctl = false;
-
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to set up the register cache\n");
-
-	regcache_cache_only(afe->regmap, true);
-	regcache_mark_dirty(afe->regmap);
-
 	afe->memif_size = MT6765_MEMIF_NUM;
 	afe->memif = devm_kcalloc(dev, afe->memif_size, sizeof(*afe->memif),
 				  GFP_KERNEL);
@@ -677,10 +691,50 @@ static int mt6765_afe_pcm_dev_probe(struct platform_device *pdev)
 	if (irq < 0)
 		return irq;
 
-	ret = devm_request_irq(dev, irq, mt6765_afe_irq_handler, 0, "asys-isr",
-			       afe);
+	ret = devm_request_irq(dev, irq, mt6765_afe_irq_handler,
+			       IRQF_NO_AUTOEN, "asys-isr", afe);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request the IRQ\n");
+
+	afe_priv->irq = irq;
+
+	/*
+	 * No stream exists after reset. Discard any pending interrupt saved
+	 * by the distributor before the active-low input was configured.
+	 */
+	ret = irq_get_irqchip_state(irq, IRQCHIP_STATE_PENDING, &pending);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to query audio IRQ\n");
+	if (pending) {
+		ret = irq_set_irqchip_state(irq, IRQCHIP_STATE_PENDING, false);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to clear audio IRQ\n");
+		dev_info(dev, "cleared pending audio IRQ after reset\n");
+	}
+
+	pm_runtime_enable(dev);
+	ret = devm_add_action_or_reset(dev, mt6765_afe_pm_off, dev);
+	if (ret)
+		return ret;
+
+	/* read the register defaults from the hardware, clocks on */
+	afe_priv->pm_runtime_bypass_reg_ctl = true;
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret) {
+		afe_priv->pm_runtime_bypass_reg_ctl = false;
+		return dev_err_probe(dev, ret, "failed to power up\n");
+	}
+
+	ret = mt6765_afe_init_cache(afe);
+
+	pm_runtime_put_sync(dev);
+	afe_priv->pm_runtime_bypass_reg_ctl = false;
+
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to set up the register cache\n");
+
+	regcache_cache_only(afe->regmap, true);
+	regcache_mark_dirty(afe->regmap);
 
 	INIT_LIST_HEAD(&afe->sub_dais);
 

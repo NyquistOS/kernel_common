@@ -70,6 +70,7 @@ enum {
 
 struct mt6765_afe_private {
 	struct clk **clk;
+	int irq;
 
 	/* probe reads the register defaults with the clocks on, unmapped */
 	bool pm_runtime_bypass_reg_ctl;
