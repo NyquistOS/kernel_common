@@ -397,9 +397,8 @@ static int mtk_ccifreq_probe(struct platform_device *pdev)
 					       DEVFREQ_GOV_PASSIVE,
 					       passive_data);
 	if (IS_ERR(drv->devfreq)) {
-		ret = -EPROBE_DEFER;
-		dev_err(dev, "failed to add devfreq device: %ld\n",
-			PTR_ERR(drv->devfreq));
+		ret = dev_err_probe(dev, PTR_ERR(drv->devfreq),
+				    "failed to add devfreq device\n");
 		goto out_remove_opp_table;
 	}
 
