@@ -17,6 +17,8 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pinctrl/consumer.h>
+#include <linux/pm_wakeirq.h>
+#include <linux/pm_wakeup.h>
 #include <linux/proc_fs.h>
 #include <linux/regulator/consumer.h>
 #include <linux/sched/clock.h>
@@ -42,6 +44,9 @@
  * longer than PD_T_PD_DEBPUNCE (10-20ms).
  */
 #define T_BC_LVL_DEBOUNCE_DELAY_MS 30
+
+/* Allow TCPM to debounce CC, attach and wait for source capabilities. */
+#define FUSB302_ACTIVITY_TIMEOUT_MS 1000
 
 enum toggling_mode {
 	TOGGLING_MODE_OFF,
@@ -1594,6 +1599,12 @@ static irqreturn_t fusb302_irq_intn(int irq, void *dev_id)
 	struct fusb302_chip *chip = dev_id;
 	unsigned long flags;
 
+	/*
+	 * TCPM processes cable changes asynchronously. Without a wakeup
+	 * event the system can suspend the I2C bus during CC debounce.
+	 */
+	pm_wakeup_event(chip->dev, FUSB302_ACTIVITY_TIMEOUT_MS);
+
 	/* Disable our level triggered IRQ until our irq_work has cleared it */
 	disable_irq_nosync(chip->gpio_int_n_irq);
 
@@ -1876,7 +1887,9 @@ static int fusb302_probe(struct i2c_client *client)
 	if (ret && ret != -EPROBE_DEFER)
 		return ret;
 
-	chip->wq = create_singlethread_workqueue(dev_name(chip->dev));
+	/* Delayed CC samples also need the I2C bus. */
+	chip->wq = alloc_ordered_workqueue("%s", WQ_FREEZABLE | WQ_MEM_RECLAIM,
+					   dev_name(dev));
 	if (!chip->wq)
 		return -ENOMEM;
 
@@ -1897,6 +1910,17 @@ static int fusb302_probe(struct i2c_client *client)
 	} else {
 		ret = init_gpio(chip);
 		if (ret < 0)
+			goto destroy_workqueue;
+	}
+
+	/* I2C core handles clients described as wakeup sources by firmware. */
+	if (!device_can_wakeup(dev)) {
+		ret = devm_device_init_wakeup(dev);
+		if (ret)
+			goto destroy_workqueue;
+
+		ret = devm_pm_set_wake_irq(dev, chip->gpio_int_n_irq);
+		if (ret)
 			goto destroy_workqueue;
 	}
 
@@ -1921,7 +1945,6 @@ static int fusb302_probe(struct i2c_client *client)
 		dev_err(dev, "cannot request IRQ for GPIO Int_N, ret=%d", ret);
 		goto tcpm_unregister_port;
 	}
-	enable_irq_wake(chip->gpio_int_n_irq);
 	i2c_set_clientdata(client, chip);
 
 	return ret;
@@ -1941,7 +1964,6 @@ static void fusb302_remove(struct i2c_client *client)
 {
 	struct fusb302_chip *chip = i2c_get_clientdata(client);
 
-	disable_irq_wake(chip->gpio_int_n_irq);
 	free_irq(chip->gpio_int_n_irq, chip);
 	cancel_work_sync(&chip->irq_work);
 	cancel_delayed_work_sync(&chip->bc_lvl_handler);
@@ -1956,6 +1978,14 @@ static int fusb302_pm_suspend(struct device *dev)
 {
 	struct fusb302_chip *chip = dev->driver_data;
 	unsigned long flags;
+
+	/* Do not leave the discharge switch on while its timer is frozen. */
+	mutex_lock(&chip->lock);
+	if (chip->vbus_discharge_on) {
+		mutex_unlock(&chip->lock);
+		return -EBUSY;
+	}
+	mutex_unlock(&chip->lock);
 
 	spin_lock_irqsave(&chip->irq_lock, flags);
 	chip->irq_suspended = true;
