@@ -95,4 +95,5 @@ int mtk_infracfg_init(void)
 }
 EXPORT_SYMBOL_GPL(mtk_infracfg_init);
 
+MODULE_DESCRIPTION("MediaTek infrastructure bus protection helpers");
 MODULE_LICENSE("GPL");
