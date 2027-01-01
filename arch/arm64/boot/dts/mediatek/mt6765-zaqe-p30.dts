@@ -1586,6 +1586,15 @@
 	/delete-property/ regulator-always-on;
 };
 
+/*
+ * Keep the preloader's VMODEM supply enabled. On the P30, disabling
+ * this rail raises suspend current even with the modem domain off.
+ * The PMIC switches the buck to low-power mode on the sleep signals.
+ */
+&mt6357_vmodem_reg {
+	regulator-always-on;
+};
+
 &mt6357_vio28_reg {
 	regulator-always-on;
 };
