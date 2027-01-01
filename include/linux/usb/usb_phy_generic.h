@@ -4,6 +4,11 @@
 
 #include <linux/usb/otg.h>
 
+struct usb_phy_generic_platform_data {
+	/* VBUS is controlled outside the transceiver, e.g. by a Type-C port. */
+	bool external_vbus;
+};
+
 #if IS_ENABLED(CONFIG_NOP_USB_XCEIV)
 /* sometimes transceivers are accessed only through e.g. ULPI */
 extern struct platform_device *usb_phy_generic_register(void);

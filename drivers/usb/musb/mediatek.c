@@ -540,6 +540,9 @@ static int mtk_musb_probe(struct platform_device *pdev)
 	struct platform_device_info pinfo;
 	struct device *dev = &pdev->dev;
 	struct device_node *np = dev->of_node;
+	const struct usb_phy_generic_platform_data phy_data = {
+		.external_vbus = of_property_present(np, "usb-role-switch"),
+	};
 	int ret;
 
 	glue = devm_kzalloc(dev, sizeof(*glue), GFP_KERNEL);
@@ -602,7 +605,10 @@ static int mtk_musb_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(glue->phy),
 				"fail to getting phy\n");
 
-	glue->usb_phy = usb_phy_generic_register();
+	/* With a role switch the port driver manages VBUS separately. */
+	glue->usb_phy = platform_device_register_data(NULL, "usb_phy_generic",
+						      PLATFORM_DEVID_AUTO, &phy_data,
+						      sizeof(phy_data));
 	if (IS_ERR(glue->usb_phy))
 		return dev_err_probe(dev, PTR_ERR(glue->usb_phy),
 				"fail to registering usb-phy\n");

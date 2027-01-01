@@ -198,7 +198,8 @@ static int nop_set_host(struct usb_otg *otg, struct usb_bus *host)
 	return 0;
 }
 
-int usb_phy_gen_create_phy(struct device *dev, struct usb_phy_generic *nop)
+static int nop_create_phy(struct device *dev, struct usb_phy_generic *nop,
+			  bool external_vbus)
 {
 	enum usb_phy_type type = USB_PHY_TYPE_USB2;
 	int err = 0;
@@ -256,12 +257,14 @@ int usb_phy_gen_create_phy(struct device *dev, struct usb_phy_generic *nop)
 		return dev_err_probe(dev, PTR_ERR(nop->vcc),
 				     "could not get vcc regulator\n");
 
-	nop->vbus_draw = devm_regulator_get_exclusive(dev, "vbus");
-	if (PTR_ERR(nop->vbus_draw) == -ENODEV)
-		nop->vbus_draw = NULL;
-	if (IS_ERR(nop->vbus_draw))
-		return dev_err_probe(dev, PTR_ERR(nop->vbus_draw),
-				     "could not get vbus regulator\n");
+	if (!external_vbus) {
+		nop->vbus_draw = devm_regulator_get_exclusive(dev, "vbus");
+		if (PTR_ERR(nop->vbus_draw) == -ENODEV)
+			nop->vbus_draw = NULL;
+		if (IS_ERR(nop->vbus_draw))
+			return dev_err_probe(dev, PTR_ERR(nop->vbus_draw),
+					     "could not get vbus regulator\n");
+	}
 
 	nop->dev		= dev;
 	nop->phy.dev		= nop->dev;
@@ -277,11 +280,17 @@ int usb_phy_gen_create_phy(struct device *dev, struct usb_phy_generic *nop)
 
 	return 0;
 }
+
+int usb_phy_gen_create_phy(struct device *dev, struct usb_phy_generic *nop)
+{
+	return nop_create_phy(dev, nop, false);
+}
 EXPORT_SYMBOL_GPL(usb_phy_gen_create_phy);
 
 static int usb_phy_generic_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	const struct usb_phy_generic_platform_data *pdata = dev_get_platdata(dev);
 	struct device_node *dn = dev->of_node;
 	struct usb_phy_generic	*nop;
 	int err;
@@ -290,7 +299,7 @@ static int usb_phy_generic_probe(struct platform_device *pdev)
 	if (!nop)
 		return -ENOMEM;
 
-	err = usb_phy_gen_create_phy(dev, nop);
+	err = nop_create_phy(dev, nop, pdata && pdata->external_vbus);
 	if (err)
 		return err;
 	if (nop->gpiod_vbus) {
