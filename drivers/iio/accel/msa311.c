@@ -1176,8 +1176,8 @@ static int msa311_probe(struct i2c_client *i2c)
 
 	mutex_init(&msa311->lock);
 
-	err = devm_regulator_get_enable(dev, "vdd");
-	if (err)
+	err = devm_regulator_get_enable_optional(dev, "vdd");
+	if (err && err != -ENODEV)
 		return dev_err_probe(dev, err, "can't get vdd supply\n");
 
 	err = iio_read_mount_matrix(dev, &msa311->orientation);
